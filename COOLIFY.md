@@ -33,3 +33,11 @@ The **Admin** menu also imports and exports monitor settings as CSV, queues a ch
 Sign in, open a monitor, and select **Share status → Create link**. Copy the `/s/…` link using your HTTPS dashboard hostname. It shows the selected monitor's name, status, latency, and outage history. The target address, private check messages, alert recipient, and admin actions are excluded. Anyone with the link can view it. Use **Revoke link** to disable it.
 
 If Cloudflare Access or another gateway covers the entire hostname, it will also require clients to sign in. To allow link-only viewing, configure the gateway to allow just `/s/*`, `/api/s/*` and their shared static assets (`/app.js`, `/style.css`, and `/network-header.webp`). Keep the rest of the app protected.
+
+## Advanced monitoring and reporting
+
+Open a monitor and select **Manage monitor → Edit → Advanced monitor settings**. Assign a client group, schedule a maintenance window, adjust the network timeout and consecutive failure threshold, or override the workspace alert recipient. Maintenance skips checks and resumes them automatically. It leaves previously recorded incidents open until a successful check. Email routing changes apply to newly queued alerts.
+
+HTTP monitors can require explicit status codes (for example `200,204,300-399`), follow redirects, and require case-sensitive text within the first 256 KiB of the response. Existing monitors default to 200–399, five seconds, two failures, and the workspace recipient.
+
+Use the monitor list's group dropdown to filter by client. Each monitor's **Custom uptime report** uses retained live checks from the last 30 days. Its incident **Export CSV** includes the latest 50 displayed incidents, including available UptimeRobot history. These tools are available in the operator workspace.

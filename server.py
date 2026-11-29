@@ -23,7 +23,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parent
@@ -34,6 +34,11 @@ SESSION_COOKIE = "__Host-peaknet"
 SESSION_AGE = 12 * 3600
 EMAIL_SENDER = "monitor@peaknet.dk"
 EMAIL_SEND_URL = "https://api.smtp2go.com/v3/email/send"
+MONITOR_OPTIONS = {
+    "group": "", "timeout": 5, "threshold": 2, "http_status": "200-399",
+    "redirects": False, "keyword": "", "alert_mode": "default", "alert_email": "",
+    "maintenance_start": 0, "maintenance_end": 0,
+}
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -45,6 +50,15 @@ STATIC = {
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class SafeRedirect(HTTPRedirectHandler):
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme not in ("http", "https"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class EmailAlerts:
@@ -78,10 +92,11 @@ class EmailAlerts:
                     alert = db.execute("""
                         UPDATE email_outbox SET attempts = attempts + 1, next_attempt = ?
                         WHERE id = (SELECT id FROM email_outbox ORDER BY id LIMIT 1)
-                          AND next_attempt <= ? RETURNING id, subject, body, attempts
+                          AND next_attempt <= ? RETURNING id, subject, body, attempts, recipient
                     """, (now + 60, now)).fetchone()
                 if alert is not None:
-                    sent = not recipient or self.send(alert["subject"], alert["body"], recipient)
+                    target = alert["recipient"] if alert["recipient"] is not None else recipient
+                    sent = not target or self.send(alert["subject"], alert["body"], target)
                     if sent or alert["attempts"] >= 5:
                         with store.connect() as db:
                             db.execute("DELETE FROM email_outbox WHERE id = ?", (alert["id"],))
@@ -152,23 +167,101 @@ def validate_monitor(data):
     return name.strip(), kind, target, interval
 
 
-def http_check(target):
+def status_ranges(value):
+    if not isinstance(value, str) or len(value) > 80:
+        raise ValueError("Enter HTTP codes or ranges such as 200,204,300-399.")
+    ranges = []
+    for item in value.split(","):
+        parts = re.fullmatch(r"([1-5][0-9]{2})(?:\s*-\s*([1-5][0-9]{2}))?", item.strip())
+        if not parts or int(parts[1]) > int(parts[2] or parts[1]):
+            raise ValueError("Enter HTTP codes or ranges such as 200,204,300-399.")
+        ranges.append((int(parts[1]), int(parts[2] or parts[1])))
+    return ranges
+
+
+def validate_options(value, kind, previous=None):
+    if not isinstance(value, dict):
+        raise ValueError("Invalid monitor options.")
+    options = dict(MONITOR_OPTIONS, **(previous or {}))
+    options.update({key: value[key] for key in MONITOR_OPTIONS if key in value})
+    for key, limit in (("group", 60), ("keyword", 200)):
+        if not isinstance(options[key], str) or len(options[key]) > limit:
+            raise ValueError(f"Enter a valid {key}.")
+        if key == "group":
+            options[key] = options[key].strip()
+    for key, minimum, maximum in (("timeout", 1, 30), ("threshold", 1, 10)):
+        if type(options[key]) is not int or not minimum <= options[key] <= maximum:
+            raise ValueError(f"Set {key} between {minimum} and {maximum}.")
+    if kind == "http":
+        status_ranges(options["http_status"])
+        if type(options["redirects"]) is not bool:
+            raise ValueError("Invalid redirect setting.")
+    else:
+        options.update({key: MONITOR_OPTIONS[key] for key in ("http_status", "redirects", "keyword")})
+    if options["alert_mode"] not in ("default", "custom", "off"):
+        raise ValueError("Choose an email delivery option.")
+    if options["alert_mode"] == "custom":
+        if not valid_email(options["alert_email"]):
+            raise ValueError("Enter a valid monitor alert email.")
+    else:
+        options["alert_email"] = ""
+    start, end = options["maintenance_start"], options["maintenance_end"]
+    if not all(type(item) is int and 0 <= item <= 253402300799 for item in (start, end)) or (
+        (start or end) and not 0 < start < end
+    ):
+        raise ValueError("Set both maintenance dates and make the end later than the start.")
+    return options
+
+
+def in_maintenance(options, now):
+    return options.get("maintenance_start", 0) <= now < options.get("maintenance_end", 0)
+
+
+def monitor_report(db, monitor_id, start, end):
+    params = {"id": monitor_id, "start": start, "end": end}
+    return dict(db.execute("""
+        SELECT COUNT(*) AS total, AVG(status = 'up') AS uptime,
+               (SELECT COUNT(*) FROM incidents WHERE monitor_id = :id AND opened_at < :end
+                AND (resolved_at IS NULL OR resolved_at > :start)) AS incident_count,
+               (SELECT COALESCE(SUM(MAX(0, MIN(COALESCE(resolved_at, :end), :end) - MAX(opened_at, :start))), 0)
+                FROM incidents WHERE monitor_id = :id AND opened_at < :end
+                AND (resolved_at IS NULL OR resolved_at > :start)) AS downtime_seconds
+        FROM checks WHERE monitor_id = :id AND checked_at >= :start AND checked_at < :end
+        AND status IN ('up', 'down')
+    """, params).fetchone())
+
+
+def http_check(target, timeout=TIMEOUT, accepted="200-399", redirects=False, keyword=""):
     started = time.monotonic()
     try:
-        with build_opener(NoRedirect()).open(
-            Request(target, headers={"User-Agent": "PeakNet-Uptime/1.0"}), timeout=TIMEOUT
-        ) as response:
-            code = response.status
-    except HTTPError as error:
-        code = error.code
-        error.close()
+        try:
+            response = build_opener(SafeRedirect() if redirects else NoRedirect()).open(
+                Request(target, headers={"User-Agent": "PeakNet-Uptime/1.0"}), timeout=timeout
+            )
+        except HTTPError as error:
+            response = error
+        with response:
+            code = response.code
+            if not any(start <= code <= stop for start, stop in status_ranges(accepted)):
+                return "down", round((time.monotonic() - started) * 1000), f"HTTP {code} (unexpected status)"
+            if redirects and 300 <= code < 400 and response.headers.get("Location"):
+                return "down", None, f"HTTP {code} (redirect did not complete)"
+            if keyword:
+                encoding = response.headers.get_content_charset() or "utf-8"
+                body = response.read(256 * 1024)
+                try:
+                    text = body.decode(encoding, errors="replace")
+                except LookupError:
+                    text = body.decode("utf-8", errors="replace")
+                if keyword not in text:
+                    return "down", round((time.monotonic() - started) * 1000), f"HTTP {code} (required text missing)"
     except (OSError, HTTPException, ValueError) as error:
         return "down", None, str(error)[:200]
     elapsed = round((time.monotonic() - started) * 1000)
-    return ("up" if 200 <= code < 400 else "down"), elapsed, f"HTTP {code}"
+    return "up", elapsed, f"HTTP {code}"
 
 
-def socket_ping(family, address):
+def socket_ping(family, address, timeout=TIMEOUT):
     icmp_type, reply_type, protocol = (
         (8, 0, socket.IPPROTO_ICMP) if family == socket.AF_INET
         else (128, 129, socket.IPPROTO_ICMPV6)
@@ -179,7 +272,7 @@ def socket_ping(family, address):
         payload = os.urandom(16)
         packet = struct.pack("!BBHHH", icmp_type, 0, 0, 0, sequence) + payload
         started = time.monotonic()
-        deadline = started + TIMEOUT
+        deadline = started + timeout
         probe.send(packet)
         while (remaining := deadline - time.monotonic()) > 0:
             probe.settimeout(remaining)
@@ -191,20 +284,20 @@ def socket_ping(family, address):
     return "down", None, "No ICMP echo reply"
 
 
-def ping_check(target):
+def ping_check(target, timeout=TIMEOUT):
     if os.name == "nt":
-        return windows_ping(target)
+        return windows_ping(target, timeout)
     try:
         family, _, _, _, address = socket.getaddrinfo(target, None, type=socket.SOCK_DGRAM)[0]
-        return socket_ping(family, address)
+        return socket_ping(family, address, timeout)
     except PermissionError:
         command = shutil.which("ping")
         if not command:
             return "unknown", None, "ICMP unavailable. Enable Linux ping sockets or install iputils-ping."
         try:
             result = subprocess.run(
-                [command, "-n", "-c", "1", "-W", str(TIMEOUT), "--", target],
-                capture_output=True, text=True, timeout=TIMEOUT + 2,
+                [command, "-n", "-c", "1", "-W", str(timeout), "--", target],
+                capture_output=True, text=True, timeout=timeout + 2,
                 env=dict(os.environ, LC_ALL="C"),
             )
         except subprocess.TimeoutExpired:
@@ -223,11 +316,11 @@ def ping_check(target):
         return "down", None, str(error)[:200]
 
 
-def windows_ping(target):
+def windows_ping(target, timeout=TIMEOUT):
     script = (
         "$ErrorActionPreference = 'Stop'; "
         "$probe = New-Object System.Net.NetworkInformation.Ping; "
-        "try { $reply = $probe.Send($env:PEAKNET_PING_TARGET, 5000); "
+        f"try {{ $reply = $probe.Send($env:PEAKNET_PING_TARGET, {timeout * 1000}); "
         "Write-Output $reply.Status; Write-Output $reply.RoundtripTime } "
         "finally { $probe.Dispose() }"
     )
@@ -235,7 +328,7 @@ def windows_ping(target):
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
             env=dict(os.environ, PEAKNET_PING_TARGET=target), capture_output=True, text=True,
-            timeout=TIMEOUT + 5, creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=timeout + 5, creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
         return "down", None, "No ICMP echo reply"
@@ -335,6 +428,17 @@ class MonitorStore:
                     PRIMARY KEY (monitor_id, checked_at)
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            for table, columns in (("monitors", {
+                "options": "TEXT NOT NULL DEFAULT '{}'",
+                "failures": "INTEGER NOT NULL DEFAULT 0",
+            }), ("email_outbox", {"recipient": "TEXT"})):
+                existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns.items():
+                    if column not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                        if column == "failures":
+                            db.execute("UPDATE monitors SET failures = 1 WHERE status = 'confirming'")
 
     @contextlib.contextmanager
     def connect(self):
@@ -350,10 +454,11 @@ class MonitorStore:
             db.execute("BEGIN")
             monitors = []
             for row in db.execute("""
-                SELECT id, name, kind, target, interval, paused, status, checked_at, latency, message
+                SELECT id, name, kind, target, interval, paused, status, checked_at, latency, message, options
                 FROM monitors ORDER BY id DESC
             """):
                 monitor = dict(row)
+                monitor["options"] = json.loads(monitor["options"])
                 monitor["history"] = [
                     dict(check) for check in reversed(db.execute("""
                         SELECT checked_at, status, latency, message FROM checks
@@ -401,7 +506,7 @@ class MonitorStore:
                     return None
                 monitor_id = shared["monitor_id"]
             monitor = db.execute("""
-                SELECT id, name, kind, interval, paused, status, checked_at FROM monitors WHERE id = ?
+                SELECT id, name, kind, interval, paused, status, checked_at, options FROM monitors WHERE id = ?
             """, (monitor_id,)).fetchone()
             if monitor is None:
                 return None
@@ -467,25 +572,38 @@ class MonitorStore:
         if public_token is not None:
             payload["monitor"] = dict(monitor)
             del payload["monitor"]["id"]
+            payload["monitor"]["maintenance"] = in_maintenance(json.loads(payload["monitor"].pop("options")), now)
             for incident in payload["incidents"]:
                 incident["reason"] = "Service outage"
         return payload
 
     def record(self, monitor, status, latency, message):
         now = int(time.time())
+        options = json.loads(monitor.get("options", "{}") if isinstance(monitor, dict) else monitor["options"])
         with self.connect() as db:
             updated = db.execute("""
                 UPDATE monitors SET status = CASE
-                    WHEN :result = 'down' AND status NOT IN ('confirming', 'down') THEN 'confirming'
+                    WHEN :result = 'down' AND status <> 'down' AND
+                        CASE WHEN checked_at < :maintenance_start AND :now >= :maintenance_start
+                             THEN 1 ELSE failures + 1 END < :threshold
+                        THEN 'confirming'
                     WHEN :result = 'unknown' AND status = 'down' THEN 'down'
                     ELSE :result END,
+                    failures = CASE
+                        WHEN :result <> 'down' THEN 0
+                        WHEN checked_at < :maintenance_start AND :now >= :maintenance_start THEN 1
+                        ELSE MIN(failures + 1, 10) END,
                     latency = :latency, message = :message, checked_at = :now,
                     next_check_at = :next
                 WHERE id = :id AND revision = :revision AND paused = 0
+                  AND NOT (COALESCE(json_extract(options, '$.maintenance_start'), 0) <= :now
+                           AND COALESCE(json_extract(options, '$.maintenance_end'), 0) > :now)
                 RETURNING status
             """, {
                 "result": status, "latency": latency, "message": message, "now": now,
                 "next": now + monitor["interval"], "id": monitor["id"], "revision": monitor["revision"],
+                "threshold": options.get("threshold", 2),
+                "maintenance_start": options.get("maintenance_start", 0),
             }).fetchone()
             if updated is None:
                 return
@@ -501,12 +619,16 @@ class MonitorStore:
                 changed = db.execute("""
                     UPDATE incidents SET resolved_at = ? WHERE monitor_id = ? AND resolved_at IS NULL
                 """, (now, monitor["id"]))
-            if self.alerts and changed is not None and changed.rowcount and alert_recipient(db, self.alerts.recipient):
+            if self.alerts and changed is not None and changed.rowcount:
+                mode = options.get("alert_mode", "default")
+                recipient = options["alert_email"] if mode == "custom" else None
+                if mode == "off" or not (recipient or alert_recipient(db, self.alerts.recipient)):
+                    return
                 name = db.execute("SELECT name FROM monitors WHERE id = ?", (monitor["id"],)).fetchone()["name"]
                 state = "DOWN" if status == "down" else "RECOVERED"
                 subject = f"PeakNet {state}: {' '.join(name.split())}"
                 body = f"{name} is {state.lower()}.\nLatest check: {message}\n"
-                db.execute("INSERT INTO email_outbox(subject, body) VALUES (?, ?)", (subject, body))
+                db.execute("INSERT INTO email_outbox(subject, body, recipient) VALUES (?, ?, ?)", (subject, body, recipient))
 
 
 class Scheduler:
@@ -534,8 +656,11 @@ class Scheduler:
                             db.execute("DELETE FROM checks WHERE checked_at < ?", (now - 30 * DAY,))
                             next_cleanup = now + 3600
                         due = db.execute("""
-                            SELECT * FROM monitors WHERE paused = 0 AND next_check_at <= ? ORDER BY next_check_at
-                        """, (now,)).fetchall()
+                            SELECT * FROM monitors WHERE paused = 0 AND next_check_at <= :now
+                            AND NOT (COALESCE(json_extract(options, '$.maintenance_start'), 0) <= :now
+                                     AND COALESCE(json_extract(options, '$.maintenance_end'), 0) > :now)
+                            ORDER BY next_check_at
+                        """, {"now": now}).fetchall()
                     for monitor in due:
                         if len(active) >= WORKERS:
                             break
@@ -546,9 +671,13 @@ class Scheduler:
                 self.stop.wait(1)
 
     def check(self, monitor):
-        probe = http_check if monitor["kind"] == "http" else ping_check
+        options = dict(MONITOR_OPTIONS, **json.loads(monitor["options"]))
         try:
-            result = probe(monitor["target"])
+            if monitor["kind"] == "http":
+                result = http_check(monitor["target"], options["timeout"], options["http_status"],
+                                    options["redirects"], options["keyword"])
+            else:
+                result = ping_check(monitor["target"], options["timeout"])
         except Exception as error:
             result = "unknown", None, f"Check error: {error}"[:200]
         self.store.record(monitor, *result)
@@ -669,7 +798,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.host_allowed():
             return
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         share = re.fullmatch(r"/(api/)?s/([A-Za-z0-9_-]{32})", path)
         if share:
             if not share[1]:
@@ -726,6 +856,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, counters)
             return
         monitor_match = re.fullmatch(r"/api/monitors/(\d{1,18})/details", path)
+        report_match = re.fullmatch(r"/api/monitors/(\d{1,18})/report", path)
         if path == "/api/dashboard":
             try:
                 dashboard = self.server.store.dashboard()
@@ -733,6 +864,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, dashboard)
             except sqlite3.Error:
                 self.send_json(503, {"error": "Monitoring storage is unavailable."})
+        elif report_match:
+            try:
+                params = parse_qs(url.query, max_num_fields=2)
+                start, end = int(params["start"][0]), int(params["end"][0])
+                now = int(time.time())
+                if not now - 31 * DAY <= start < end or start > now or end > now + DAY:
+                    raise ValueError
+            except (KeyError, ValueError):
+                self.send_json(400, {"error": "Choose dates within the retained 30-day period."})
+                return
+            with self.server.store.connect() as db:
+                monitor_id = int(report_match[1])
+                if not db.execute("SELECT 1 FROM monitors WHERE id = ?", (monitor_id,)).fetchone():
+                    self.send_json(404, {"error": "Monitor not found."})
+                else:
+                    self.send_json(200, monitor_report(db, monitor_id, max(start, now - 30 * DAY), min(end, now + 1)))
         elif monitor_match:
             try:
                 details = self.server.store.monitor_details(int(monitor_match[1]))
@@ -813,7 +960,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not authenticated:
                         self.send_json(403, {"error": "Sign in to use administration tools."})
                         return
-                    queued = db.execute("UPDATE monitors SET next_check_at = ? WHERE paused = 0", (now,)).rowcount
+                    queued = db.execute("""
+                        UPDATE monitors SET next_check_at = :now WHERE paused = 0
+                        AND NOT (COALESCE(json_extract(options, '$.maintenance_start'), 0) <= :now
+                                 AND COALESCE(json_extract(options, '$.maintenance_end'), 0) > :now)
+                    """, {"now": now}).rowcount
                     outcome = 202, {"queued": queued}
                 elif self.command == "POST" and path == "/api/settings/email":
                     if not authenticated:
@@ -828,12 +979,14 @@ class Handler(BaseHTTPRequestHandler):
                     """, (recipient,))
                     outcome = 200, {"ok": True}
                 elif self.command == "POST" and path == "/api/monitors":
-                    values = validate_monitor(self.body())
+                    data = self.body()
+                    values = validate_monitor(data)
+                    options = validate_options(data.get("options", {}), values[1])
                     if db.execute("SELECT COUNT(*) FROM monitors").fetchone()[0] >= 250:
                         raise ValueError("This instance supports up to 250 monitors.")
                     result = db.execute("""
-                        INSERT INTO monitors(name, kind, target, interval, next_check_at) VALUES (?, ?, ?, ?, ?)
-                    """, (*values, now))
+                        INSERT INTO monitors(name, kind, target, interval, next_check_at, options) VALUES (?, ?, ?, ?, ?, ?)
+                    """, (*values, now, json.dumps(options)))
                     outcome = 201, {"id": result.lastrowid}
                 elif self.command == "POST" and path == "/api/monitors/import":
                     rows = self.body(1024 * 1024).get("monitors")
@@ -870,6 +1023,8 @@ class Handler(BaseHTTPRequestHandler):
                     elif self.command == "POST" and match[2]:
                         if monitor["paused"]:
                             raise ValueError("Resume this monitor before running a check.")
+                        if in_maintenance(json.loads(monitor["options"]), now):
+                            raise ValueError("This monitor is in scheduled maintenance.")
                         db.execute("UPDATE monitors SET next_check_at = ? WHERE id = ?", (now, key))
                         outcome = 202, {"ok": True}
                     elif not match[2] and self.command == "DELETE":
@@ -883,13 +1038,19 @@ class Handler(BaseHTTPRequestHandler):
                         paused = data.get("paused", bool(monitor["paused"]))
                         if type(paused) is not bool:
                             raise ValueError("Invalid pause state.")
-                        reschedule = paused != bool(monitor["paused"]) or interval != monitor["interval"]
+                        previous = dict(MONITOR_OPTIONS, **json.loads(monitor["options"]))
+                        options = validate_options(data.get("options", {}), monitor["kind"], previous)
+                        scheduling_options = ("timeout", "threshold", "http_status", "redirects", "keyword",
+                                              "maintenance_start", "maintenance_end")
+                        reschedule = (paused != bool(monitor["paused"]) or interval != monitor["interval"] or
+                                      any(previous[key] != options[key] for key in scheduling_options))
                         db.execute("""
                             UPDATE monitors SET name = ?, interval = ?, paused = ?, next_check_at = ?,
                                 status = CASE WHEN ? AND status = 'confirming' THEN 'pending' ELSE status END,
+                                failures = CASE WHEN ? THEN 0 ELSE failures END, options = ?,
                                 revision = revision + ? WHERE id = ?
                         """, (values[0], interval, paused, now if reschedule else monitor["next_check_at"],
-                              reschedule, reschedule, key))
+                              reschedule, reschedule, json.dumps(options), reschedule or options != previous, key))
                         outcome = 200, {"ok": True}
                     else:
                         outcome = 405, {"error": "Method not supported."}

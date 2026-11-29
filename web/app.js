@@ -20,9 +20,9 @@ const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColo
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char]));
-const labels = {up: "Operational", down: "Down", confirming: "Confirming failure", paused: "Paused", pending: "Pending", unknown: "Check error"};
+const labels = {up: "Operational", down: "Down", confirming: "Confirming failure", paused: "Paused", maintenance: "Maintenance", pending: "Pending", unknown: "Check error"};
 const kindLabel = {http: "HTTP(S)", ping: "Ping"};
-const colors = {up: "#26a978", down: "#d9554d", confirming: "#d18c34", paused: "#c08b35", pending: "#879991", unknown: "#7e69ab"};
+const colors = {up: "#26a978", down: "#d9554d", confirming: "#d18c34", paused: "#c08b35", maintenance: "#427d97", pending: "#879991", unknown: "#7e69ab"};
 const pages = {
   overview: ["Overview", "See how your websites and network endpoints are performing."],
   monitors: ["Monitors", "Configure checks for your websites, APIs, and network devices."],
@@ -102,7 +102,14 @@ const data = () => inSample() ? sample : (live ?? {
     ...monitor, id: -(index + 1), status: "pending", history: [], csv: true,
   })),
 });
-const statusOf = (monitor) => monitor.paused ? "paused" : monitor.status;
+function statusOf(monitor) {
+  if (monitor.paused) return "paused";
+  const now = Date.now() / 1000;
+  if (monitor.maintenance || (monitor.options?.maintenance_start <= now && monitor.options?.maintenance_end > now)) {
+    return "maintenance";
+  }
+  return monitor.status;
+}
 const publicToken = /^\/s\/([A-Za-z0-9_-]{32})$/.exec(location.pathname)?.[1];
 let profileId = null;
 let profile = null;
@@ -131,7 +138,7 @@ function pill(status) {
 }
 
 function countStatuses(monitors) {
-  const counts = {up: 0, down: 0, confirming: 0, paused: 0, pending: 0, unknown: 0};
+  const counts = {up: 0, down: 0, confirming: 0, paused: 0, maintenance: 0, pending: 0, unknown: 0};
   for (const monitor of monitors) counts[statusOf(monitor)] += 1;
   return counts;
 }
@@ -139,7 +146,7 @@ function countStatuses(monitors) {
 function renderSummary(current) {
   const total = current.monitors.length;
   const counts = countStatuses(current.monitors);
-  const active = total - counts.paused;
+  const active = total - counts.paused - counts.maintenance;
   const open = current.open_incidents ?? current.incidents.filter((item) => !item.resolved_at).length;
   const stats = [
     ["Total monitors", total, `${active} active · ${counts.paused} paused`, "monitor", "neutral"],
@@ -155,7 +162,7 @@ function renderSummary(current) {
   $("#ring-count").textContent = total;
   $("#nav-count").textContent = open;
   $("#nav-count").hidden = !open;
-  html($("#status-legend"), Object.entries(counts).filter(([key, count]) => count || !["confirming", "unknown"].includes(key)).map(([key, count]) =>
+  html($("#status-legend"), Object.entries(counts).filter(([key, count]) => count || !["confirming", "unknown", "maintenance"].includes(key)).map(([key, count]) =>
     `<span class="legend-item"><i class="dot ${key}"></i>${labels[key]}<strong>${count}</strong></span>`
   ).join(""));
   if (view === "overview") {
@@ -294,13 +301,24 @@ function drawChart(hourly, hours = range, prefix = "") {
 
 function renderMonitors(monitors) {
   const search = $("#search").value.trim().toLowerCase();
+  const groupSelect = $("#group-filter");
+  const group = groupSelect.value;
+  const groups = [...new Set(monitors.map((monitor) => monitor.options?.group).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  html(groupSelect, '<option value="">All groups</option>' + groups.map((name) =>
+    `<option value="${escape(name)}">${escape(name)}</option>`
+  ).join(""));
+  groupSelect.value = groups.includes(group) ? group : "";
+  groupSelect.hidden = !groups.length;
   const errorFilter = $('[data-filter="unknown"]');
   errorFilter.hidden = filter !== "unknown" && !monitors.some((monitor) => statusOf(monitor) === "unknown");
   $('[data-filter="confirming"]').hidden = filter !== "confirming" && !monitors.some((monitor) => statusOf(monitor) === "confirming");
+  $('[data-filter="maintenance"]').hidden = filter !== "maintenance" && !monitors.some((monitor) => statusOf(monitor) === "maintenance");
   const filtered = monitors.filter((monitor) => {
     const status = statusOf(monitor);
     return (filter === "all" || filter === status)
-      && `${monitor.name} ${monitor.target}`.toLowerCase().includes(search);
+      && (!groupSelect.value || monitor.options?.group === groupSelect.value)
+      && `${monitor.name} ${monitor.target} ${monitor.options?.group ?? ""}`.toLowerCase().includes(search);
   });
   $("#monitor-count").textContent = monitors.length;
   $("#monitor-empty").hidden = Boolean(filtered.length);
@@ -382,7 +400,9 @@ function renderMonitorPage(current) {
     return;
   }
   $("#page-title").textContent = monitor.name;
-  $("#page-subtitle").textContent = publicToken ? `${kindLabel[monitor.kind]} monitor` : `${kindLabel[monitor.kind]} · ${monitor.target}`;
+  $("#page-subtitle").textContent = publicToken ? `${kindLabel[monitor.kind]} monitor`
+    : [kindLabel[monitor.kind], monitor.target, monitor.options?.group].filter(Boolean).join(" · ");
+  $("#custom-report").hidden = Boolean(publicToken) || monitor.id < 1;
   const hourly = profile?.hourly ?? [];
   const latest = Math.floor(Date.now() / 1000 / hour) * hour;
   const byHour = new Map(hourly.map((item) => [item.hour, item]));
@@ -405,13 +425,18 @@ function renderMonitorPage(current) {
   html($("#monitor-stats"), `
     <div class="stat monitor-current"><div class="stat-top">Current status</div><div class="monitor-current-status">${pill(statusOf(monitor))}</div>
     <div class="stat-foot">${escape(monitor.message ?? "")}</div>
-    ${profile?.status_since ? `<div class="stat-foot">Observed for ${outageDuration(Math.max(0, Math.floor(Date.now() / 1000) - profile.status_since))}</div>` : ""}
+    ${profile?.status_since && statusOf(monitor) !== "maintenance" ? `<div class="stat-foot">Observed for ${outageDuration(Math.max(0, Math.floor(Date.now() / 1000) - profile.status_since))}</div>` : ""}
     <div class="monitor-last"><strong>Last check</strong> ${escape(timestamp(monitor.checked_at))} <span>· Every ${intervalLabel(monitor.interval)}</span></div></div>
     ${uptimeCards}`);
   html($("#monitor-insights"), `
     <div><strong>Monitoring location</strong><span>PeakNet server</span></div>
     <div><strong>Mean time between outages</strong><span>${profile?.mtbf_seconds == null ? "Fewer than two live outages in 30 days" : `${outageDuration(Math.round(profile.mtbf_seconds))} · last 30 days`}</span></div>
-    ${profile?.notification_email !== undefined ? `<div><strong>Alert recipient</strong><span>${escape(profile.notification_email || "Email alerts off")}</span></div>` : ""}
+    ${!publicToken && monitor.options?.maintenance_end > Date.now() / 1000
+      ? `<div><strong>Maintenance window</strong><span>${escape(timestamp(monitor.options.maintenance_start))} – ${escape(timestamp(monitor.options.maintenance_end))}</span></div>` : ""}
+    ${profile?.notification_email !== undefined ? `<div><strong>Alert recipient</strong><span>${escape(
+      monitor.options?.alert_mode === "off" ? "Email alerts off"
+        : monitor.options?.alert_mode === "custom" ? monitor.options.alert_email : profile.notification_email || "Email alerts off"
+    )}</span></div>` : ""}
   `);
   drawChart(profileRange === 1 ? profile?.minute ?? [] : hourly, profileRange, "monitor-");
   $("#monitor-chart-empty").textContent = profileError ? "Could not load monitor statistics."
@@ -421,6 +446,7 @@ function renderMonitorPage(current) {
     `<div><strong>${latencyLabel(stats?.[key] == null ? null : Math.round(stats[key]))}</strong><span>${label}</span></div>`
   ).join(""));
   const incidents = profile?.incidents ?? current.incidents.filter((row) => row.monitor_id === monitor.id);
+  $("#export-incidents").hidden = Boolean(publicToken) || !incidents.length || monitor.id < 1;
   html($("#monitor-incidents"), incidents.length ? incidents.map((row) => {
     const imported = row.source === "uptimerobot";
     const state = row.resolved_at ? "Recovered" : imported ? "Recovery unavailable" : "Open";
@@ -457,6 +483,8 @@ function navigate() {
   const selected = match ? Number(match[1]) : null;
   if (selected !== profileId) {
     profileId = selected;
+    $("#report-form").reset();
+    $("#report-result").hidden = true;
     profile = null;
     profileError = false;
     profileRequest++;
@@ -550,15 +578,29 @@ function updateKind() {
   target.type = isPing ? "text" : "url";
   target.placeholder = isPing ? "router.example.net" : "https://example.com";
   $("#target-label").textContent = isPing ? "Hostname or IP address" : "URL";
-  $("#target-help").textContent = isPing ? "PeakNet sends an ICMP echo request." : "Responses from HTTP 200–399 are successful.";
+  $("#target-help").textContent = isPing ? "PeakNet sends an ICMP echo request." : "Set custom HTTP checks in Advanced monitor settings.";
+  $("#http-options").hidden = isPing;
+}
+
+function dateTimeInput(stamp) {
+  if (!stamp) return "";
+  const date = asTime(stamp);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function updateAlertFields() {
+  const custom = form.elements.alert_mode.value === "custom";
+  $("#monitor-email-field").hidden = !custom;
+  form.elements.alert_email.required = custom;
 }
 
 function openForm(monitor) {
   form.reset();
+  $("#advanced-monitor").open = false;
   editId = monitor?.id ?? null;
   $("#form-error").hidden = true;
   $("#monitor-dialog-title").textContent = monitor ? "Edit monitor" : "Add monitor";
-  $("#monitor-dialog-subtitle").textContent = monitor ? "Update the name or check interval." : "Choose what PeakNet should check.";
+  $("#monitor-dialog-subtitle").textContent = monitor ? "Update the check schedule and monitor settings." : "Choose what PeakNet should check.";
   $("#save-monitor").textContent = monitor ? "Save changes" : "Create monitor";
   $("#kind-field").disabled = Boolean(monitor);
   form.elements.target.readOnly = Boolean(monitor);
@@ -574,8 +616,16 @@ function openForm(monitor) {
       select.add(option);
     }
     select.value = monitor.interval;
+    for (const name of ["group", "timeout", "threshold", "http_status", "keyword", "alert_mode", "alert_email"]) {
+      if (monitor.options?.[name] !== undefined) form.elements[name].value = monitor.options[name];
+    }
+    form.elements.redirects.checked = Boolean(monitor.options?.redirects);
+    for (const name of ["maintenance_start", "maintenance_end"]) {
+      form.elements[name].value = dateTimeInput(monitor.options?.[name]);
+    }
   }
   updateKind();
+  updateAlertFields();
   $("#monitor-dialog").showModal();
   form.elements.name.focus();
 }
@@ -586,7 +636,7 @@ function renderDetail(monitor) {
   html($("#detail-body"), `
     <div class="detail-summary">${pill(statusOf(monitor))}<span class="type-tag">${kindLabel[monitor.kind]}</span><span class="latency">Every ${intervalLabel(monitor.interval)}</span></div>
     <strong>Latest check</strong><p class="detail-message">${escape(timestamp(monitor.checked_at))}${monitor.message ? ` · ${escape(monitor.message)}` : ""}${monitor.latency == null ? "" : ` · ${latencyLabel(monitor.latency)}`}</p>
-    ${statusOf(monitor) === "confirming" ? '<p class="detail-message">If the next check also fails, PeakNet will open an incident.</p>' : ""}
+    ${statusOf(monitor) === "confirming" ? `<p class="detail-message">PeakNet opens an incident after ${monitor.options?.threshold ?? 2} consecutive failed checks.</p>` : ""}
     <strong>Recent results</strong>
     ${monitor.history.length ? `<ul class="detail-history">${monitor.history.slice(-10).reverse().map((check) =>
       `<li><i class="dot ${check.status}"></i><span>${escape(timestamp(check.checked_at))} · ${escape(check.message)}</span><span>${latencyLabel(check.latency)}</span></li>`
@@ -604,7 +654,7 @@ function renderDetail(monitor) {
     : `<button type="button" class="button secondary" data-action="delete">Delete</button>
        <button type="button" class="button secondary" data-action="edit">Edit</button>
        <button type="button" class="button secondary" data-action="pause">${monitor.paused ? "Resume" : "Pause"}</button>
-       <button type="button" class="button primary" data-action="check" ${monitor.paused ? "disabled" : ""}>Check now</button>`);
+       <button type="button" class="button primary" data-action="check" ${["paused", "maintenance"].includes(statusOf(monitor)) ? "disabled" : ""}>Check now</button>`);
 }
 
 function openDetail(id) {
@@ -618,6 +668,7 @@ function openDetail(id) {
 
 form.addEventListener("change", (event) => {
   if (event.target.name === "kind") updateKind();
+  if (event.target.name === "alert_mode") updateAlertFields();
 });
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -625,6 +676,16 @@ form.addEventListener("submit", async (event) => {
   save.disabled = true;
   $("#form-error").hidden = true;
   const payload = {name: form.elements.name.value, interval: Number(form.elements.interval.value)};
+  payload.options = {};
+  for (const name of ["group", "http_status", "keyword", "alert_mode", "alert_email"]) {
+    payload.options[name] = form.elements[name].value;
+  }
+  for (const name of ["timeout", "threshold"]) payload.options[name] = Number(form.elements[name].value);
+  for (const name of ["maintenance_start", "maintenance_end"]) {
+    const value = form.elements[name].value;
+    payload.options[name] = value ? Math.floor(new Date(value).getTime() / 1000) : 0;
+  }
+  payload.options.redirects = form.elements.redirects.checked;
   const updating = editId !== null;
   try {
     if (updating) await api(`monitors/${editId}`, "PATCH", payload);
@@ -708,6 +769,40 @@ document.addEventListener("click", (event) => {
 
 $("#manage-monitor").addEventListener("click", () => openDetail(profileId));
 
+$("#report-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = profileId;
+  const values = new FormData(event.currentTarget);
+  const start = new Date(`${values.get("start")}T00:00:00`);
+  const end = new Date(`${values.get("end")}T00:00:00`);
+  end.setDate(end.getDate() + 1);
+  const output = $("#report-result");
+  output.hidden = false;
+  output.textContent = "Loading report…";
+  try {
+    const query = new URLSearchParams({start: Math.floor(start / 1000), end: Math.floor(end / 1000)});
+    const result = await api(`monitors/${id}/report?${query}`);
+    if (profileId !== id) return;
+    const uptime = result.uptime == null ? "No live checks" : `${(result.uptime * 100).toFixed(2)}% uptime · ${result.total.toLocaleString()} checks`;
+    output.textContent = `${uptime} · ${result.incident_count} live incidents · ${outageDuration(result.downtime_seconds)} down`;
+  } catch (error) {
+    if (profileId === id) output.textContent = error.message;
+  }
+});
+
+$("#export-incidents").addEventListener("click", () => {
+  if (publicToken) return;
+  const rows = profile?.incidents ?? data().incidents.filter((row) => row.monitor_id === profileId);
+  const utc = (stamp) => stamp ? asTime(stamp).toISOString() : "";
+  downloadCsv("peaknet-incidents.csv", [
+    ["source", "started_at_utc", "recovered_at_utc", "duration_seconds", "reason"],
+    ...rows.map((row) => [
+      row.source, utc(row.opened_at), utc(row.resolved_at),
+      row.resolved_at ? Math.max(0, row.resolved_at - row.opened_at) : "", row.reason,
+    ]),
+  ]);
+});
+
 let shareId = null;
 function showShare(path) {
   const exists = Boolean(path);
@@ -767,25 +862,27 @@ $("#admin-import").addEventListener("click", () => {
   $("#admin-dialog").close();
   $("#csv-file").click();
 });
+function downloadCsv(filename, rows) {
+  const encode = (value) => {
+    const str = String(value ?? "");
+    const safe = /^\s*[=+@-]/.test(str) ? "'" + str : str;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  const download = URL.createObjectURL(new Blob(
+    ["\uFEFF", rows.map((row) => row.map(encode).join(",")).join("\r\n"), "\r\n"], {type: "text/csv"}
+  ));
+  const link = document.createElement("a");
+  link.href = download;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(download), 1000);
+}
 $("#admin-export").addEventListener("click", async () => {
   try {
     const {monitors} = await api("dashboard");
     if (!monitors.length) throw new Error("There are no monitors to export.");
-    const csv = [["name", "type", "target", "interval_seconds", "paused"], ...monitors.map((monitor) =>
-      [monitor.name, monitor.kind, monitor.target, monitor.interval, Boolean(monitor.paused)])];
-    const encode = (value) => {
-      const str = String(value);
-      const safe = /^[\s]*[=+@-]/.test(str) ? "'" + str : str;
-      return '"' + safe.replaceAll('"', '""') + '"';
-    };
-    const download = URL.createObjectURL(new Blob(
-      ["\uFEFF", csv.map((row) => row.map(encode).join(",")).join("\r\n"), "\r\n"], {type: "text/csv"}
-    ));
-    const link = document.createElement("a");
-    link.href = download;
-    link.download = "peaknet-monitors.csv";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(download), 1000);
+    downloadCsv("peaknet-monitors.csv", [["name", "type", "target", "interval_seconds", "paused"], ...monitors.map((monitor) =>
+      [monitor.name, monitor.kind, monitor.target, monitor.interval, Boolean(monitor.paused)])]);
     $("#admin-dialog").close();
     notify("Monitor CSV exported.");
   } catch (error) {
@@ -970,6 +1067,7 @@ $("#csv-file").addEventListener("change", async (event) => {
   }
 });
 $("#search").addEventListener("input", () => renderMonitors(data().monitors));
+$("#group-filter").addEventListener("change", () => renderMonitors(data().monitors));
 $("#demo-toggle").addEventListener("click", () => {
   showSample = !showSample;
   localStorage.setItem("peaknet-sample", showSample ? "on" : "off");

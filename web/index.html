@@ -81,11 +81,13 @@
           <label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="Search monitors…" aria-label="Search monitors"></label>
         </header>
         <div id="filters" class="filters" aria-label="Filter monitors">
+          <select id="group-filter" aria-label="Filter by client group" hidden><option value="">All groups</option></select>
           <button type="button" data-filter="all" aria-pressed="true">All monitors</button>
           <button type="button" data-filter="up" aria-pressed="false"><i class="dot up"></i>Operational</button>
           <button type="button" data-filter="down" aria-pressed="false"><i class="dot down"></i>Down</button>
           <button type="button" data-filter="confirming" aria-pressed="false" hidden><i class="dot confirming"></i>Confirming</button>
           <button type="button" data-filter="paused" aria-pressed="false"><i class="dot paused"></i>Paused</button>
+          <button type="button" data-filter="maintenance" aria-pressed="false" hidden><i class="dot maintenance"></i>Maintenance</button>
           <button type="button" data-filter="pending" aria-pressed="false"><i class="dot pending"></i>Pending</button>
           <button type="button" data-filter="unknown" aria-pressed="false" hidden><i class="dot unknown"></i>Check errors</button>
         </div>
@@ -115,6 +117,15 @@
         <div id="monitor-page-content" hidden>
           <div class="stats monitor-stats" id="monitor-stats"></div>
           <div class="panel monitor-insights" id="monitor-insights"></div>
+          <section class="panel monitor-panel monitor-report" id="custom-report" aria-labelledby="custom-report-title">
+            <header class="panel-header"><div><h2 id="custom-report-title">Custom uptime report</h2><p>Choose dates from the last 30 days.</p></div></header>
+            <form id="report-form">
+              <label class="form-field">From<input type="date" name="start" required></label>
+              <label class="form-field">Through<input type="date" name="end" required></label>
+              <button class="button secondary" type="submit">Run report</button>
+            </form>
+            <p id="report-result" class="detail-message" role="status" hidden></p>
+          </section>
           <section class="panel monitor-panel" aria-labelledby="monitor-latency-title">
             <header class="panel-header">
               <div><h2 id="monitor-latency-title">Response time</h2><p>Latency of successful checks</p></div>
@@ -133,7 +144,7 @@
             <div class="monitor-latency-summary" id="monitor-latency-summary"></div>
           </section>
           <section class="panel monitor-panel" aria-labelledby="monitor-incidents-title">
-            <header class="panel-header"><div><h2 id="monitor-incidents-title">Incident history</h2><p>Latest live incidents and imported outages</p></div></header>
+            <header class="panel-header"><div><h2 id="monitor-incidents-title">Incident history</h2><p>Latest live incidents and imported outages</p></div><button class="button secondary" id="export-incidents" type="button" hidden>Export CSV</button></header>
             <div id="monitor-incidents"></div>
           </section>
           <section class="panel monitor-panel" id="monitor-checks-panel" aria-labelledby="monitor-checks-title">
@@ -215,6 +226,24 @@
           <option value="900">Every 15 minutes</option><option value="1800">Every 30 minutes</option>
           <option value="3600">Every hour</option><option value="86400">Every 24 hours</option>
         </select></label>
+        <details class="monitor-options" id="advanced-monitor">
+          <summary>Advanced monitor settings</summary>
+          <div class="option-grid">
+            <label class="form-field">Client group<input name="group" maxlength="60" placeholder="e.g. Customer or site"></label>
+            <label class="form-field">Timeout (seconds)<input type="number" name="timeout" min="1" max="30" value="5" required></label>
+            <label class="form-field">Failures before an incident<input type="number" name="threshold" min="1" max="10" value="2" required></label>
+            <label class="form-field">Email alerts<select name="alert_mode"><option value="default">Use workspace recipient</option><option value="custom">Use a monitor recipient</option><option value="off">Off for this monitor</option></select></label>
+            <label class="form-field" id="monitor-email-field" hidden>Monitor recipient<input type="email" name="alert_email" maxlength="254"></label>
+            <div id="http-options" class="option-grid full-option">
+              <label class="form-field">Accepted HTTP codes<input name="http_status" value="200-399" placeholder="e.g. 200,204,300-399" maxlength="80"></label>
+              <label class="form-field">Required response text<input name="keyword" maxlength="200" placeholder="Optional, case-sensitive"></label>
+              <label class="check-option"><input type="checkbox" name="redirects"> Follow redirects</label>
+            </div>
+            <label class="form-field">Maintenance start<input type="datetime-local" name="maintenance_start"></label>
+            <label class="form-field">Maintenance end<input type="datetime-local" name="maintenance_end"></label>
+          </div>
+          <p class="detail-message">Maintenance pauses checks and resumes them automatically. Times use your browser’s time zone.</p>
+        </details>
         <p id="form-error" class="form-error" role="alert" hidden></p>
       </div>
       <footer class="dialog-footer"><button type="button" class="button secondary" data-close>Cancel</button><button type="submit" class="button primary" id="save-monitor">Create monitor</button></footer>

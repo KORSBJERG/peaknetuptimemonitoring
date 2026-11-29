@@ -199,6 +199,18 @@ tbody tr:hover { background: #fdfffd; }
 .status-pill.down { background: #fceeea; color: #a83e38; }
 .status-pill.paused { background: #fbf2e1; color: #81560d; }
 .status-pill.confirming { background: #fdf1de; color: #805108; }
+.status-pill.maintenance { background: #e7f1f7; color: #245369; }
+.dot.maintenance { background: #427d97; }
+#group-filter { padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--ink); font-size: 12px; max-width: 180px; }
+.monitor-options { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-top: 12px; }
+.monitor-options summary { cursor: pointer; font-weight: 700; }
+.option-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; margin-top: 8px; }
+.option-grid .form-field { margin: 0; min-width: 0; }
+.full-option { grid-column: 1 / -1; }
+.check-option { display: flex; gap: 5px; align-items: center; font-size: 12px; }
+.monitor-report form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; padding: 0 18px 12px; }
+.monitor-report .form-field { margin: 0; }
+.monitor-report #report-result { padding: 0 18px 12px; }
 .dot.confirming { background: #d18c34; }
 .status-pill.unknown { background: #f1ecf8; color: #594481; }
 .latency { color: #40574d; font-size: 12px; font-variant-numeric: tabular-nums; }
