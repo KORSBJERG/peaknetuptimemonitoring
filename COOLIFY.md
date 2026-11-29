@@ -24,4 +24,6 @@ In SMTP2GO, verify the sender domain `peaknet.dk` or the sender address `monitor
 
 Save and redeploy. PeakNet sends from `monitor@peaknet.dk` after two consecutive failures that open an incident, and sends a recovery email on the first successful check that closes it. The existing SQLite database keeps queued alerts across restarts. Failed deliveries are retried once a minute, up to five attempts. To verify delivery, use a test monitor you control and watch SMTP2GO's Activity report.
 
-Open the dashboard over HTTPS, request a code for the configured sign-in email and enter the eight-digit code. Codes expire after ten minutes and can only be used once. After signing in, select **Email alerts** in the sidebar to edit the recipient. The recipient is saved in SQLite and takes effect without redeploying. Leave that field empty to stop alert emails while keeping passwordless sign-in available.
+Open the dashboard over HTTPS, request a code for the configured sign-in email and enter the eight-digit code. Codes expire after ten minutes and can only be used once. After signing in, open **Admin → Email alerts** to edit the recipient. The recipient is saved in SQLite and takes effect without redeploying. Leave that field empty to stop alert emails while keeping passwordless sign-in available.
+
+The **Admin** menu also imports and exports monitor settings as CSV, queues a check for all active monitors, and shows the latest check and email queue status.

@@ -451,7 +451,8 @@ function navigate() {
   $("#inventory").hidden = view !== "overview" && view !== "monitors";
   $("#incidents").hidden = view !== "incidents";
   $("#monitor-page").hidden = view !== "profile";
-  $("#workspace-actions").hidden = view === "profile";
+  $("#add-monitor").hidden = view === "profile";
+  $("#import-csv").hidden = view === "profile" || Boolean(live?.signed_in);
   $$("[data-view]").forEach((link) => {
     if (link.dataset.view === (view === "profile" ? "monitors" : view)) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -478,7 +479,8 @@ async function refresh() {
     const current = await api("dashboard");
     if (request !== refreshId) return;
     live = current;
-    $("#account-actions").hidden = !current.signed_in;
+    $("#open-admin").hidden = !current.signed_in;
+    $("#import-csv").hidden = view === "profile" || Boolean(current.signed_in);
     if ($("#login-dialog").open) $("#login-dialog").close();
     $("#engine").className = "engine online";
     $("#engine-label").textContent = "Engine online";
@@ -492,7 +494,7 @@ async function refresh() {
       profile = null;
       profileRequest++;
       render();
-      $("#account-actions").hidden = true;
+      $("#open-admin").hidden = true;
       for (const dialog of $$("dialog[open]")) {
         if (dialog.id !== "login-dialog") dialog.close();
       }
@@ -689,6 +691,68 @@ document.addEventListener("click", (event) => {
 $("#manage-monitor").addEventListener("click", () => openDetail(profileId));
 
 $("#login-dialog").addEventListener("cancel", (event) => event.preventDefault());
+
+$("#open-admin").addEventListener("click", () => $("#admin-dialog").showModal());
+$("#admin-import").addEventListener("click", () => {
+  $("#admin-dialog").close();
+  $("#csv-file").click();
+});
+$("#admin-export").addEventListener("click", async () => {
+  try {
+    const {monitors} = await api("dashboard");
+    if (!monitors.length) throw new Error("There are no monitors to export.");
+    const csv = [["name", "type", "target", "interval_seconds", "paused"], ...monitors.map((monitor) =>
+      [monitor.name, monitor.kind, monitor.target, monitor.interval, Boolean(monitor.paused)])];
+    const encode = (value) => {
+      const str = String(value);
+      const safe = /^[\s]*[=+@-]/.test(str) ? "'" + str : str;
+      return '"' + safe.replaceAll('"', '""') + '"';
+    };
+    const download = URL.createObjectURL(new Blob(
+      ["\uFEFF", csv.map((row) => row.map(encode).join(",")).join("\r\n"), "\r\n"], {type: "text/csv"}
+    ));
+    const link = document.createElement("a");
+    link.href = download;
+    link.download = "peaknet-monitors.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(download), 1000);
+    $("#admin-dialog").close();
+    notify("Monitor CSV exported.");
+  } catch (error) {
+    $("#admin-dialog").close();
+    notify(error.message, true);
+  }
+});
+$("#admin-check-all").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const {queued} = await api("admin/check-all", "POST");
+    $("#admin-dialog").close();
+    notify(`Queued checks for ${queued} active monitors.`);
+  } catch (error) {
+    $("#admin-dialog").close();
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#admin-system").addEventListener("click", async () => {
+  try {
+    const status = await api("admin/status");
+    const details = [
+      ["Monitors", status.monitors], ["Active", status.active], ["Latest recorded check", timestamp(status.last_check)],
+      ["Open live incidents", status.incidents], ["Email alerts", status.email_enabled ? "Enabled" : "Disabled"],
+      ["Queued emails", status.queued_emails],
+    ];
+    html($("#system-status"), details.map(([key, value]) => `<div><dt>${key}</dt><dd>${escape(value)}</dd></div>`).join(""));
+    $("#admin-dialog").close();
+    if (!$("#system-dialog").open) $("#system-dialog").showModal();
+  } catch (error) {
+    $("#admin-dialog").close();
+    notify(error.message, true);
+  }
+});
 $("#login-restart").addEventListener("click", () => {
   $("#login-request").hidden = false;
   $("#login-verify").hidden = true;
@@ -728,6 +792,7 @@ $("#sign-out").addEventListener("click", async () => {
   }
 });
 $("#email-settings").addEventListener("click", async () => {
+  $("#admin-dialog").close();
   try {
     const settings = await api("settings/email");
     $("#email-form").elements.recipient.value = settings.recipient;

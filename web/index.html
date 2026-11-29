@@ -21,10 +21,6 @@
       <a href="#incidents" data-view="incidents"><span data-icon="alert"></span>Incidents<span class="nav-count" id="nav-count" hidden></span></a>
     </nav>
     <div class="sidebar-bottom">
-      <div class="account-actions" id="account-actions" hidden>
-        <button type="button" class="demo-toggle" id="email-settings">Email alerts</button>
-        <button type="button" class="demo-toggle" id="sign-out">Sign out</button>
-      </div>
       <button type="button" id="demo-toggle" class="demo-toggle" hidden>
         <span data-icon="flask"></span><span><strong>Sample data</strong><small id="demo-action">Switch to live workspace</small></span><span data-icon="chevron"></span>
       </button>
@@ -44,6 +40,7 @@
         <div class="page-actions" id="workspace-actions">
           <button type="button" class="button secondary" id="import-csv">Import CSV</button>
           <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
+          <button type="button" class="button secondary" id="open-admin" hidden>Admin</button>
           <button type="button" class="button primary" id="add-monitor"><span data-icon="plus"></span>Add monitor</button>
         </div>
       </header>
@@ -142,6 +139,21 @@
       </section>
     </div>
   </main>
+  <dialog id="admin-dialog" aria-labelledby="admin-title">
+    <header class="dialog-header"><div><h2 id="admin-title">Administration</h2></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
+    <div class="dialog-content admin-tools">
+      <button type="button" class="admin-tool" id="email-settings"><strong>Email alerts</strong><small>Set the outage and recovery recipient.</small></button>
+      <button type="button" class="admin-tool" id="admin-import"><strong>Import CSV</strong><small>Add HTTP and Ping monitors in bulk.</small></button>
+      <button type="button" class="admin-tool" id="admin-export"><strong>Export CSV</strong><small>Download monitor settings for migration.</small></button>
+      <button type="button" class="admin-tool" id="admin-check-all"><strong>Check active monitors</strong><small>Queue a new check for every unpaused monitor.</small></button>
+      <button type="button" class="admin-tool" id="admin-system"><strong>System status</strong><small>Inspect polling, stored checks and email delivery.</small></button>
+    </div>
+    <footer class="dialog-footer"><button type="button" class="button secondary" id="sign-out">Sign out</button></footer>
+  </dialog>
+  <dialog id="system-dialog" aria-labelledby="system-title">
+    <header class="dialog-header"><h2 id="system-title">System status</h2><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
+    <div class="dialog-content"><dl id="system-status"></dl></div>
+  </dialog>
   <dialog id="login-dialog" aria-labelledby="login-title">
     <header class="dialog-header"><div><h2 id="login-title">Sign in to PeakNet</h2><p>Use a one-time code sent to your email.</p></div></header>
     <div class="dialog-content">

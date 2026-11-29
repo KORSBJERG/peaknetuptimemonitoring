@@ -627,6 +627,21 @@ class Handler(BaseHTTPRequestHandler):
                 default = self.server.alerts.recipient if self.server.alerts else ""
                 self.send_json(200, {"recipient": alert_recipient(db, default), "configured": self.server.alerts is not None})
             return
+        if path == "/api/admin/status":
+            if not self.signed_in():
+                self.send_json(403, {"error": "Sign in to use administration tools."})
+                return
+            with self.server.store.connect() as db:
+                counters = dict(db.execute("""
+                    SELECT (SELECT COUNT(*) FROM monitors) AS monitors,
+                           (SELECT COUNT(*) FROM monitors WHERE paused = 0) AS active,
+                           (SELECT MAX(checked_at) FROM checks) AS last_check,
+                           (SELECT COUNT(*) FROM incidents WHERE resolved_at IS NULL) AS incidents,
+                           (SELECT COUNT(*) FROM email_outbox) AS queued_emails
+                """).fetchone())
+                counters["email_enabled"] = bool(self.server.alerts and alert_recipient(db, self.server.alerts.recipient))
+            self.send_json(200, counters)
+            return
         monitor_match = re.fullmatch(r"/api/monitors/(\d{1,18})/details", path)
         if path == "/api/dashboard":
             try:
@@ -693,7 +708,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with self.server.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if self.command == "POST" and path == "/api/settings/email":
+                if self.command == "POST" and path == "/api/admin/check-all":
+                    if not authenticated:
+                        self.send_json(403, {"error": "Sign in to use administration tools."})
+                        return
+                    queued = db.execute("UPDATE monitors SET next_check_at = ? WHERE paused = 0", (now,)).rowcount
+                    outcome = 202, {"queued": queued}
+                elif self.command == "POST" and path == "/api/settings/email":
                     if not authenticated:
                         self.send_json(403, {"error": "Enable passwordless login to edit email settings."})
                         return

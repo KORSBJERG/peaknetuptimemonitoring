@@ -40,7 +40,13 @@ h1, h2, p { margin: 0; }
 .sidebar nav a[aria-current="page"] svg { color: #88e5b6; }
 .nav-count { margin-left: auto; padding: 0 6px; border-radius: 6px; background: #52352f; color: #ffd1c8; font-size: 11px; }
 .sidebar-bottom { margin-top: auto; }
-.account-actions { display: grid; gap: 6px; margin-bottom: 8px; }
+.admin-tools { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 9px; }
+.admin-tool { display: grid; gap: 3px; padding: 11px; text-align: left; color: var(--ink); background: #f7faf7; border: 1px solid var(--border); border-radius: 8px; }
+.admin-tool:hover { background: #e9f4ed; }
+.admin-tool small { color: var(--muted); line-height: 1.35; }
+#system-status { margin: 0; }
+#system-status div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+#system-status dd { margin: 0; text-align: right; }
 #login-dialog .form-field { margin-bottom: 12px; }
 .demo-toggle { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; padding: 11px 9px; border: 1px solid #365246; border-radius: 9px; background: #1b352b; color: #d7efe1; }
 .demo-toggle:hover { background: #294b3d; }
