@@ -103,6 +103,12 @@ const data = () => inSample() ? sample : (live ?? {
   })),
 });
 const statusOf = (monitor) => monitor.paused ? "paused" : monitor.status;
+let profileId = null;
+let profile = null;
+let profileError = false;
+let profileRequest = 0;
+let profileRange = 24;
+let profilePoints = [];
 const asTime = (stamp) => new Date(stamp * 1000);
 const timestamp = (stamp) => stamp ? asTime(stamp).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : "Never";
 const latencyLabel = (latency) => latency == null ? "—" : `${latency} ms`;
@@ -195,15 +201,15 @@ function drawRing(counts, total) {
   canvas.setAttribute("aria-label", Object.entries(counts).map(([key, count]) => `${labels[key]} ${count}`).join(", "));
 }
 
-function drawChart(hourly) {
-  const canvas = $("#chart");
+function drawChart(hourly, hours = range, prefix = "") {
+  const canvas = $(`#${prefix}chart`);
   const surface = drawSurface(canvas);
   if (!surface) return;
   const {ctx, width, height} = surface;
   const latest = Math.floor(Date.now() / 1000 / hour) * hour;
-  const bucketSize = range === 24 ? 1 : 6;
+  const bucketSize = hours === 24 ? 1 : hours === 168 ? 6 : 24;
   const end = Math.floor(latest / (bucketSize * hour)) * bucketSize * hour;
-  const start = end - (range - bucketSize) * hour;
+  const start = end - (hours - bucketSize) * hour;
   const buckets = new Map();
   for (const row of hourly) {
     if (row.latency == null || row.hour < start || row.hour > latest) continue;
@@ -215,7 +221,7 @@ function drawChart(hourly) {
     buckets.set(key, bucket);
   }
   const values = [...buckets].map(([time, bucket]) => [time, bucket.sum / bucket.count]);
-  $("#chart-empty").hidden = values.length > 0;
+  $(`#${prefix}chart-empty`).hidden = values.length > 0;
   const peak = Math.max(...values.map(([, value]) => value), 1);
   const step = peak <= 200 ? 50 : Math.ceil(peak / 400) * 100;
   const max = step * 4;
@@ -239,16 +245,18 @@ function drawChart(hourly) {
   for (let index = 0; index < ticks; index++) {
     const snapped = index === ticks - 1 ? end : start + Math.round((end - start) / hour * index / (ticks - 1)) * hour;
     const time = asTime(snapped);
-    const label = range === 24
+    const label = hours === 24
       ? time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hourCycle: "h23"})
       : time.toLocaleDateString([], {month: "short", day: "numeric"});
     ctx.textAlign = index === 0 ? "left" : index === ticks - 1 ? "right" : "center";
     ctx.fillText(label, x(snapped), height - 12);
   }
-  chartPoints = values.map(([time, value]) => ({time, value, x: x(time), y: y(value)}));
-  if (!chartPoints.length) $("#chart-tooltip").hidden = true;
+  const pointsForChart = values.map(([time, value]) => ({time, value, x: x(time), y: y(value)}));
+  if (prefix) profilePoints = pointsForChart;
+  else chartPoints = pointsForChart;
+  if (!pointsForChart.length) $(`#${prefix}chart-tooltip`).hidden = true;
   const groups = [];
-  for (const point of chartPoints) {
+  for (const point of pointsForChart) {
     const group = groups.at(-1);
     if (!group || point.time - group.at(-1).time > bucketSize * hour) groups.push([point]);
     else group.push(point);
@@ -277,7 +285,7 @@ function drawChart(hourly) {
     ctx.fillStyle = fill;
     ctx.fill();
   }
-  canvas.setAttribute("aria-label", `Response time over ${range === 24 ? "24 hours" : "7 days"}${values.length ? `, latest average ${Math.round(values.at(-1)[1])} ms` : ", no checks yet"}`);
+  canvas.setAttribute("aria-label", `Response time over ${hours === 24 ? "24 hours" : `${hours / 24} days`}${values.length ? `, latest average ${Math.round(values.at(-1)[1])} ms` : ", no checks yet"}`);
 }
 
 function renderMonitors(monitors) {
@@ -329,6 +337,86 @@ function renderIncidents(incidents) {
     </div>`).join("") : '<div class="empty"><strong>No incidents recorded</strong>Failed checks will appear here.</div>');
 }
 
+async function loadMonitorPage() {
+  const id = profileId;
+  if (id === null || id < 1 || !live?.monitors.some((monitor) => monitor.id === id)) return;
+  const token = ++profileRequest;
+  try {
+    const result = await api(`monitors/${id}/details`);
+    if (token !== profileRequest) return;
+    profile = result;
+    profileError = false;
+  } catch {
+    if (token !== profileRequest) return;
+    profileError = true;
+  }
+  if (view === "profile") renderMonitorPage(data());
+}
+
+function outageDuration(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+  return `${Math.floor(seconds / 86400)}d ${Math.floor(seconds / 3600) % 24}h`;
+}
+
+function renderMonitorPage(current) {
+  const monitor = current.monitors.find((item) => item.id === profileId);
+  const message = $("#monitor-page-message");
+  message.hidden = Boolean(monitor);
+  $("#monitor-page-content").hidden = !monitor;
+  $("#manage-monitor").hidden = !monitor || monitor.id < 0;
+  if (!monitor) {
+    message.textContent = live ? "This monitor could not be found." : "Waiting for the monitor list.";
+    return;
+  }
+  $("#page-title").textContent = monitor.name;
+  $("#page-subtitle").textContent = `${kindLabel[monitor.kind]} · ${monitor.target}`;
+  const hourly = profile?.hourly ?? [];
+  const latest = Math.floor(Date.now() / 1000 / hour) * hour;
+  const byHour = new Map(hourly.map((item) => [item.hour, item]));
+  const bars = Array.from({length: 24}, (_, index) => {
+    const time = latest - (23 - index) * hour;
+    const item = byHour.get(time);
+    const status = item ? item.up === item.total ? "up" : "down" : "pending";
+    const description = item ? `${item.up} of ${item.total} checks passed` : "No checks";
+    return `<i class="history-bar ${status}" title="${escape(timestamp(time))} · ${description}" aria-hidden="true"></i>`;
+  }).join("");
+  const windows = [[24, "24 hours"], [168, "7 days"], [720, "30 days"]];
+  const uptimeCards = windows.map(([hours, label]) => {
+    const point = profile?.windows[hours];
+    const uptime = point?.uptime == null ? "—" : `${(point.uptime * 100).toFixed(2)}%`;
+    return `<div class="stat"><div class="stat-top">Uptime · ${label}</div><div class="stat-value">${uptime}</div>
+      <div class="stat-foot">${point?.total ? `${point.total.toLocaleString()} live checks` : "No live checks in this period"}</div>
+      ${hours === 24 ? `<div class="history monitor-hours" role="img" aria-label="24 hourly check results">${bars}</div>` : ""}</div>`;
+  }).join("");
+  html($("#monitor-stats"), `
+    <div class="stat monitor-current"><div class="stat-top">Current status</div><div class="monitor-current-status">${pill(statusOf(monitor))}</div>
+    <div class="stat-foot">${escape(monitor.message ?? "Waiting for the first check")}</div>
+    <div class="monitor-last"><strong>Last check</strong> ${escape(timestamp(monitor.checked_at))} <span>· Every ${intervalLabel(monitor.interval)}</span></div></div>
+    ${uptimeCards}`);
+  drawChart(hourly, profileRange, "monitor-");
+  $("#monitor-chart-empty").textContent = profileError ? "Could not load monitor statistics."
+    : !profile && monitor.id > 0 ? "Loading response times…" : "No successful response-time samples in this period.";
+  const stats = profile?.windows[profileRange];
+  html($("#monitor-latency-summary"), [["Average", "average"], ["Minimum", "minimum"], ["Maximum", "maximum"]].map(([label, key]) =>
+    `<div><strong>${latencyLabel(stats?.[key] == null ? null : Math.round(stats[key]))}</strong><span>${label}</span></div>`
+  ).join(""));
+  const incidents = profile?.incidents ?? current.incidents.filter((row) => row.monitor_id === monitor.id);
+  html($("#monitor-incidents"), incidents.length ? incidents.map((row) => {
+    const imported = row.source === "uptimerobot";
+    const state = row.resolved_at ? "Recovered" : imported ? "Recovery unavailable" : "Open";
+    const duration = row.resolved_at ? outageDuration(Math.max(0, row.resolved_at - row.opened_at)) : "—";
+    return `<div class="incident-row monitor-incident"><div><strong>${escape(row.reason)}</strong>
+      <p>${imported ? "UptimeRobot" : "PeakNet"} · ${escape(timestamp(row.opened_at))}</p></div>
+      <span class="monitor-incident-duration">${duration}</span>
+      <span class="status-pill ${row.resolved_at ? "up" : imported ? "" : "down"}">${state}</span></div>`;
+  }).join("") : '<div class="empty">No incidents recorded for this monitor.</div>');
+  html($("#monitor-checks"), monitor.history.length ? `<ul class="detail-history monitor-check-history">${monitor.history.slice(-10).reverse().map((check) =>
+    `<li><i class="dot ${check.status}"></i><span>${escape(timestamp(check.checked_at))} · ${escape(check.message)}</span><span>${latencyLabel(check.latency)}</span></li>`
+  ).join("")}</ul>` : '<div class="empty">No checks have completed yet.</div>');
+}
+
 function render() {
   const current = data();
   $("#demo-toggle").hidden = live === null || live.monitors.length > 0;
@@ -337,6 +425,7 @@ function render() {
   renderSummary(current);
   renderMonitors(current.monitors);
   renderIncidents(current.incidents);
+  if (view === "profile") renderMonitorPage(current);
   if ($("#detail-dialog").open) {
     const monitor = current.monitors.find((item) => item.id === detailId);
     if (monitor) renderDetail(monitor);
@@ -345,17 +434,30 @@ function render() {
 }
 
 function navigate() {
-  view = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : "overview";
-  $("#breadcrumb").textContent = $("#page-title").textContent = pages[view][0];
-  $("#page-subtitle").textContent = pages[view][1];
+  const hash = location.hash.slice(1);
+  const match = /^monitors\/(-?\d+)$/.exec(hash);
+  const selected = match ? Number(match[1]) : null;
+  if (selected !== profileId) {
+    profileId = selected;
+    profile = null;
+    profileError = false;
+    profileRequest++;
+  }
+  view = match ? "profile" : Object.hasOwn(pages, hash) ? hash : "overview";
+  const [title, subtitle] = pages[view] ?? ["Monitor", ""];
+  $("#breadcrumb").textContent = $("#page-title").textContent = title;
+  $("#page-subtitle").textContent = subtitle;
   $("#overview").hidden = view !== "overview";
-  $("#inventory").hidden = view === "incidents";
+  $("#inventory").hidden = view !== "overview" && view !== "monitors";
   $("#incidents").hidden = view !== "incidents";
+  $("#monitor-page").hidden = view !== "profile";
+  $("#workspace-actions").hidden = view === "profile";
   $$("[data-view]").forEach((link) => {
-    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    if (link.dataset.view === (view === "profile" ? "monitors" : view)) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   render();
+  if (view === "profile") loadMonitorPage();
 }
 
 async function api(path, method = "GET", body) {
@@ -380,6 +482,7 @@ async function refresh() {
     $("#engine-label").textContent = "Engine online";
     $("#page-error").hidden = true;
     render();
+    if (view === "profile") loadMonitorPage();
   } catch (error) {
     if (request !== refreshId) return;
     $("#engine").className = "engine offline";
@@ -561,8 +664,10 @@ document.addEventListener("click", (event) => {
   const closer = event.target.closest("[data-close]");
   if (closer) closer.closest("dialog").close();
   const detail = event.target.closest("[data-detail]");
-  if (detail) openDetail(Number(detail.dataset.detail));
+  if (detail) location.hash = `monitors/${detail.dataset.detail}`;
 });
+
+$("#manage-monitor").addEventListener("click", () => openDetail(profileId));
 $("#add-monitor").addEventListener("click", () => openForm());
 
 function parseMonitorCsv(text) {
@@ -667,18 +772,32 @@ $$("[data-range]").forEach((button) => button.addEventListener("click", () => {
   $("#chart-tooltip").hidden = true;
   drawChart(data().hourly);
 }));
-$("#chart").addEventListener("pointermove", (event) => {
-  const tooltip = $("#chart-tooltip");
-  if (!chartPoints.length) return;
-  const distance = (point) => Math.abs(point.x - event.offsetX);
-  const nearest = chartPoints.reduce((closest, point) => distance(point) < distance(closest) ? point : closest);
-  tooltip.hidden = distance(nearest) > 24;
-  tooltip.textContent = `${timestamp(nearest.time)} · ${Math.round(nearest.value)} ms`;
-});
-$("#chart").addEventListener("pointerleave", () => { $("#chart-tooltip").hidden = true; });
+$$("[data-monitor-range]").forEach((button) => button.addEventListener("click", () => {
+  profileRange = Number(button.dataset.monitorRange);
+  $$("[data-monitor-range]").forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+  $("#monitor-chart-tooltip").hidden = true;
+  renderMonitorPage(data());
+}));
+
+for (const prefix of ["", "monitor-"]) {
+  const canvas = $(`#${prefix}chart`);
+  const tooltip = $(`#${prefix}chart-tooltip`);
+  canvas.addEventListener("pointermove", (event) => {
+    const points = prefix ? profilePoints : chartPoints;
+    if (!points.length) return;
+    const distance = (point) => Math.abs(point.x - event.offsetX);
+    const nearest = points.reduce((closest, point) => distance(point) < distance(closest) ? point : closest);
+    tooltip.hidden = distance(nearest) > 24;
+    tooltip.textContent = `${timestamp(nearest.time)} · ${Math.round(nearest.value)} ms`;
+  });
+  canvas.addEventListener("pointerleave", () => { tooltip.hidden = true; });
+}
 new ResizeObserver(() => {
   if (view === "overview") drawChart(data().hourly);
 }).observe($("#chart"));
+new ResizeObserver(() => {
+  if (view === "profile") drawChart(profile?.hourly ?? [], profileRange, "monitor-");
+}).observe($("#monitor-chart"));
 window.addEventListener("hashchange", navigate);
 navigate();
 refresh();

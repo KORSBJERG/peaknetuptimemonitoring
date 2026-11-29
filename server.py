@@ -285,6 +285,38 @@ class MonitorStore:
             "incidents": incidents, "open_incidents": open_incidents,
         }
 
+    def monitor_details(self, monitor_id):
+        now = int(time.time())
+        with self.connect() as db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM monitors WHERE id = ?", (monitor_id,)).fetchone():
+                return None
+            windows = {
+                hours: dict(db.execute("""
+                    SELECT COUNT(*) AS total, AVG(status = 'up') AS uptime,
+                           AVG(CASE WHEN status = 'up' THEN latency END) AS average,
+                           MIN(CASE WHEN status = 'up' THEN latency END) AS minimum,
+                           MAX(CASE WHEN status = 'up' THEN latency END) AS maximum
+                    FROM checks
+                    WHERE monitor_id = ? AND checked_at >= ? AND status IN ('up', 'down')
+                """, (monitor_id, now - hours * 3600)).fetchone())
+                for hours in (24, 168, 720)
+            }
+            hourly = [dict(row) for row in db.execute("""
+                SELECT checked_at / 3600 * 3600 AS hour, COUNT(*) AS total,
+                       SUM(status = 'up') AS up, COUNT(CASE WHEN status = 'up' THEN latency END) AS latency_count,
+                       AVG(CASE WHEN status = 'up' THEN latency END) AS latency
+                FROM checks WHERE monitor_id = ? AND checked_at >= ? AND status IN ('up', 'down')
+                GROUP BY hour ORDER BY hour
+            """, (monitor_id, now - 30 * DAY))]
+            incidents = [dict(row) for row in db.execute("""
+                SELECT opened_at, resolved_at, reason, 'peaknet' AS source FROM incidents WHERE monitor_id = ?
+                UNION ALL
+                SELECT opened_at, resolved_at, reason, 'uptimerobot' FROM uptimerobot_outages WHERE monitor_id = ?
+                ORDER BY opened_at DESC LIMIT 50
+            """, (monitor_id, monitor_id))]
+        return {"windows": windows, "hourly": hourly, "incidents": incidents}
+
     def record(self, monitor, status, latency, message):
         now = int(time.time())
         with self.connect() as db:
@@ -392,9 +424,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_allowed():
             return
         path = urlsplit(self.path).path
+        monitor_match = re.fullmatch(r"/api/monitors/(\d{1,18})/details", path)
         if path == "/api/dashboard":
             try:
                 self.send_json(200, self.server.store.dashboard())
+            except sqlite3.Error:
+                self.send_json(503, {"error": "Monitoring storage is unavailable."})
+        elif monitor_match:
+            try:
+                details = self.server.store.monitor_details(int(monitor_match[1]))
+                if details is None:
+                    self.send_json(404, {"error": "Monitor not found."})
+                else:
+                    self.send_json(200, details)
             except sqlite3.Error:
                 self.send_json(503, {"error": "Monitoring storage is unavailable."})
         elif path in STATIC:

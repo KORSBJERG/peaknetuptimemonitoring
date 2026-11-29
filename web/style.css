@@ -87,6 +87,24 @@ h1 { font-size: clamp(28px, 2.8vw, 38px); font-weight: 750; line-height: 1.12; l
 .segmented button[aria-pressed="true"] { color: #245640; background: #fff; box-shadow: 0 1px 3px #123d2620; }
 .chart-container { position: relative; margin: 1px 16px 0 12px; }
 #chart { display: block; width: 100%; height: 178px; }
+#monitor-chart { display: block; width: 100%; height: 228px; }
+.monitor-page-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 9px; margin-bottom: 14px; }
+.monitor-page-toolbar .button { min-height: 34px; }
+.monitor-stats { grid-template-columns: minmax(0, 1.25fr) repeat(3, minmax(0, 1fr)); }
+.monitor-current-status { margin-top: 6px; }
+.monitor-current-status .status-pill { font-size: 13px; }
+.monitor-last { margin-top: 10px; color: var(--ink); font-size: 11px; }
+.monitor-last span { color: var(--muted); }
+.monitor-hours { display: flex; margin-top: 8px; }
+.monitor-hours .history-bar { flex: 1; max-width: 9px; height: 12px; }
+.monitor-panel { margin-bottom: 16px; }
+.monitor-latency-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 18px 16px; }
+.monitor-latency-summary > div { padding: 8px 10px; background: #f2f7f3; border-radius: 7px; }
+.monitor-latency-summary strong, .monitor-latency-summary span { display: block; }
+.monitor-latency-summary span, .monitor-incident-duration { font-size: 11px; color: var(--muted); }
+.monitor-incident { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.monitor-incident strong { overflow-wrap: anywhere; }
+.monitor-check-history { margin: 0 18px 12px; }
 .chart-empty { position: absolute; top: 38%; left: 10%; right: 8%; padding: 8px; border-radius: 8px; background: #f4f9f5; color: var(--muted); text-align: center; font-size: 12px; }
 .chart-tooltip { position: absolute; top: 4px; right: 9px; pointer-events: none; background: #153527; color: #fff; font-size: 11px; padding: 5px 8px; border-radius: 5px; }
 .chart-footer { display: flex; align-items: center; gap: 7px; margin: 4px 0 14px 19px; color: var(--muted); font-size: 11px; }
@@ -195,6 +213,7 @@ legend { margin-bottom: 6px; }
   .stat { padding-inline: 11px; }
 }
 @media (max-width: 790px) {
+  .monitor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sidebar { position: static; width: 100%; padding: 10px 16px; flex-direction: row; align-items: center; gap: 15px; flex-wrap: wrap; }
   .brand { margin: 0 auto 0 0; }
   .brand-mark { width: 33px; height: 33px; }

@@ -37,7 +37,7 @@
           <h1 id="page-title">Overview</h1>
           <p id="page-subtitle">See how your websites and network endpoints are performing.</p>
         </div>
-        <div class="page-actions">
+        <div class="page-actions" id="workspace-actions">
           <button type="button" class="button secondary" id="import-csv">Import CSV</button>
           <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
           <button type="button" class="button primary" id="add-monitor"><span data-icon="plus"></span>Add monitor</button>
@@ -101,6 +101,40 @@
           <div><h2 id="incidents-title">Incident history</h2><p>Outages and recoveries recorded by your checks.</p></div>
         </header>
         <div id="incident-rows"></div>
+      </section>
+      <section id="monitor-page" hidden aria-label="Monitor details">
+        <div class="monitor-page-toolbar">
+          <a class="button secondary" href="#monitors">← All monitors</a>
+          <button class="button secondary" type="button" id="manage-monitor" hidden>Manage monitor</button>
+        </div>
+        <p class="empty" id="monitor-page-message" hidden></p>
+        <div id="monitor-page-content" hidden>
+          <div class="stats monitor-stats" id="monitor-stats"></div>
+          <section class="panel monitor-panel" aria-labelledby="monitor-latency-title">
+            <header class="panel-header">
+              <div><h2 id="monitor-latency-title">Response time</h2><p>Latency of successful checks</p></div>
+              <div class="segmented" aria-label="Monitor chart time range">
+                <button type="button" data-monitor-range="24" aria-pressed="true">24h</button>
+                <button type="button" data-monitor-range="168" aria-pressed="false">7d</button>
+                <button type="button" data-monitor-range="720" aria-pressed="false">30d</button>
+              </div>
+            </header>
+            <div class="chart-container">
+              <canvas id="monitor-chart" role="img" aria-label="Monitor response time"></canvas>
+              <div id="monitor-chart-empty" class="chart-empty" hidden>No successful response-time samples in this period.</div>
+              <div id="monitor-chart-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+            <div class="monitor-latency-summary" id="monitor-latency-summary"></div>
+          </section>
+          <section class="panel monitor-panel" aria-labelledby="monitor-incidents-title">
+            <header class="panel-header"><div><h2 id="monitor-incidents-title">Incident history</h2><p>Latest live incidents and imported outages</p></div></header>
+            <div id="monitor-incidents"></div>
+          </section>
+          <section class="panel monitor-panel" aria-labelledby="monitor-checks-title">
+            <header class="panel-header"><div><h2 id="monitor-checks-title">Recent checks</h2><p>Individual results from the monitoring engine</p></div></header>
+            <div id="monitor-checks"></div>
+          </section>
+        </div>
       </section>
     </div>
   </main>
