@@ -2,6 +2,9 @@ services:
   peaknet:
     build: .
     command: ["--allowed-host", "${PEAKNET_ALLOWED_HOST:-localhost}"]
+    environment:
+      SMTP2GO_API_KEY: "${SMTP2GO_API_KEY:-}"
+      PEAKNET_ALERT_EMAIL: "${PEAKNET_ALERT_EMAIL:-}"
     expose:
       - "8000"
     volumes:

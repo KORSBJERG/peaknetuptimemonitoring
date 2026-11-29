@@ -13,3 +13,12 @@ To include imported incident and response-time history, upload the private SQLit
 ## Verify the deployment
 
 Confirm the dashboard shows **Engine online** and the expected monitor count. Run a check against one HTTP endpoint and a known-good ICMP target reachable from the Coolify host. Once those checks work, move the production hostname from its Worker binding to the protected Coolify endpoint and update `PEAKNET_ALLOWED_HOST`.
+
+## Enable outage and recovery emails
+
+In SMTP2GO, verify the sender domain `peaknet.dk` or the sender address `monitor@peaknet.dk`. Create a dedicated API key with access to the **Email Send** endpoint. In the PeakNet application in Coolify, add these **Production** variables under **Environment Variables** and enable **Runtime**:
+
+- `SMTP2GO_API_KEY` holds the API key. Keep it private, disable **Buildtime** if shown, and leave environment values hidden in logs.
+- `PEAKNET_ALERT_EMAIL` holds one recipient email address.
+
+Save and redeploy. PeakNet sends from `monitor@peaknet.dk` after two consecutive failures that open an incident, and sends a recovery email on the first successful check that closes it. The existing SQLite database keeps queued alerts across restarts. Failed deliveries are retried once a minute, up to five attempts. To verify delivery, use a test monitor you control and watch SMTP2GO's Activity report.

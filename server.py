@@ -13,6 +13,8 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +26,8 @@ ROOT = Path(__file__).resolve().parent
 DAY = 86400
 TIMEOUT = 5
 WORKERS = 8
+EMAIL_SENDER = "monitor@peaknet.dk"
+EMAIL_SEND_URL = "https://api.smtp2go.com/v3/email/send"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -34,6 +38,62 @@ STATIC = {
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class EmailAlerts:
+    def __init__(self, key, recipient):
+        self.key = key
+        self.recipient = recipient
+
+    @classmethod
+    def from_environment(cls):
+        key = os.environ.get("SMTP2GO_API_KEY", "").strip()
+        recipient = os.environ.get("PEAKNET_ALERT_EMAIL", "").strip()
+        if not key and not recipient:
+            return None
+        try:
+            address = Address(addr_spec=recipient)
+            if not key or not address.domain or address.addr_spec != recipient:
+                raise ValueError
+        except (ValueError, HeaderParseError):
+            print("Email alerts disabled: set SMTP2GO_API_KEY and one valid PEAKNET_ALERT_EMAIL.", flush=True)
+            return None
+        return cls(key, recipient)
+
+    def send(self, subject, body):
+        request = Request(EMAIL_SEND_URL, json.dumps({
+            "sender": EMAIL_SENDER, "to": [self.recipient], "subject": subject, "text_body": body,
+        }).encode(), {"Content-Type": "application/json", "X-Smtp2go-Api-Key": self.key})
+        try:
+            with build_opener(NoRedirect()).open(request, timeout=10) as response:
+                result = json.loads(response.read(65536))
+            return result["data"]["succeeded"] == 1
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            return False
+
+    def deliver(self, store, stop):
+        while not stop.is_set():
+            try:
+                with store.connect() as db:
+                    now = int(time.time())
+                    alert = db.execute("""
+                        UPDATE email_outbox SET attempts = attempts + 1, next_attempt = ?
+                        WHERE id = (SELECT id FROM email_outbox ORDER BY id LIMIT 1)
+                          AND next_attempt <= ? RETURNING id, subject, body, attempts
+                    """, (now + 60, now)).fetchone()
+                if alert is not None:
+                    sent = self.send(alert["subject"], alert["body"])
+                    if sent or alert["attempts"] >= 5:
+                        with store.connect() as db:
+                            db.execute("DELETE FROM email_outbox WHERE id = ?", (alert["id"],))
+                        if not sent:
+                            print("SMTP2GO email alert failed after five attempts.", flush=True)
+                    else:
+                        print("SMTP2GO email alert failed; retry queued.", flush=True)
+                    continue
+            except sqlite3.Error:
+                print("Could not process the email alert queue.", flush=True)
+            stop.wait(2)
 
 
 def validate_monitor(data):
@@ -172,8 +232,9 @@ def windows_ping(target):
 
 
 class MonitorStore:
-    def __init__(self, path):
+    def __init__(self, path, email_enabled=False):
         self.path = path
+        self.email_enabled = email_enabled
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode = WAL")
@@ -211,6 +272,13 @@ class MonitorStore:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_open_incident
                     ON incidents(monitor_id) WHERE resolved_at IS NULL;
+                CREATE TABLE IF NOT EXISTS email_outbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    subject TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    next_attempt INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS uptimerobot_monitors (
                     source_id TEXT PRIMARY KEY,
                     monitor_id INTEGER NOT NULL UNIQUE REFERENCES monitors(id) ON DELETE CASCADE
@@ -338,14 +406,21 @@ class MonitorStore:
             db.execute("""
                 INSERT INTO checks(monitor_id, checked_at, status, latency, message) VALUES (?, ?, ?, ?, ?)
             """, (monitor["id"], now, status, latency, message))
+            changed = None
             if status == "down" and updated["status"] == "down":
-                db.execute("""
+                changed = db.execute("""
                     INSERT OR IGNORE INTO incidents(monitor_id, opened_at, reason) VALUES (?, ?, ?)
                 """, (monitor["id"], now, message))
             elif status == "up":
-                db.execute("""
+                changed = db.execute("""
                     UPDATE incidents SET resolved_at = ? WHERE monitor_id = ? AND resolved_at IS NULL
                 """, (now, monitor["id"]))
+            if self.email_enabled and changed is not None and changed.rowcount:
+                name = db.execute("SELECT name FROM monitors WHERE id = ?", (monitor["id"],)).fetchone()["name"]
+                state = "DOWN" if status == "down" else "RECOVERED"
+                subject = f"PeakNet {state}: {' '.join(name.split())}"
+                body = f"{name} is {state.lower()}.\nLatest check: {message}\n"
+                db.execute("INSERT INTO email_outbox(subject, body) VALUES (?, ?)", (subject, body))
 
 
 class Scheduler:
@@ -560,11 +635,16 @@ def main():
     parser.add_argument("--database", default=ROOT / "data" / "peaknet.sqlite", type=Path)
     parser.add_argument("--allowed-host", action="append", default=[], help="Additional dashboard hostname")
     args = parser.parse_args()
+    alerts = EmailAlerts.from_environment()
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.allowed_hosts = {"localhost", "127.0.0.1", *map(str.lower, args.allowed_host)}
-        server.store = MonitorStore(args.database)
+        server.store = MonitorStore(args.database, email_enabled=alerts is not None)
         scheduler = Scheduler(server.store)
         scheduler.thread.start()
+        delivery = None
+        if alerts:
+            delivery = threading.Thread(target=alerts.deliver, args=(server.store, scheduler.stop), name="email-alerts")
+            delivery.start()
         signal.signal(signal.SIGTERM, signal.default_int_handler)
         print(f"PeakNet listening at http://{args.host}:{server.server_port}", flush=True)
         try:
@@ -574,6 +654,8 @@ def main():
         finally:
             scheduler.stop.set()
             scheduler.thread.join()
+            if delivery:
+                delivery.join()
 
 
 if __name__ == "__main__":
