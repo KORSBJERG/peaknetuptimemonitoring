@@ -1,0 +1,23 @@
+services:
+  peaknet:
+    build: .
+    command: ["--allowed-host", "${PEAKNET_ALLOWED_HOST:-localhost}"]
+    expose:
+      - "8000"
+    volumes:
+      - "${PEAKNET_DATA_DIR:-peaknet-data}:/data"
+    sysctls:
+      net.ipv4.ping_group_range: "10001 10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/dashboard', timeout=4).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  peaknet-data:
