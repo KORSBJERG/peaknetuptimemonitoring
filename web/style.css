@@ -136,6 +136,8 @@ tbody tr:hover { background: #fdfffd; }
 .status-pill.up { background: #e8f6ed; color: #1c664a; }
 .status-pill.down { background: #fceeea; color: #a83e38; }
 .status-pill.paused { background: #fbf2e1; color: #81560d; }
+.status-pill.confirming { background: #fdf1de; color: #805108; }
+.dot.confirming { background: #d18c34; }
 .status-pill.unknown { background: #f1ecf8; color: #594481; }
 .latency { color: #40574d; font-size: 12px; font-variant-numeric: tabular-nums; }
 .history { display: inline-flex; gap: 2px; vertical-align: middle; }

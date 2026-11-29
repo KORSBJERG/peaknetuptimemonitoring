@@ -289,15 +289,24 @@ class MonitorStore:
         now = int(time.time())
         with self.connect() as db:
             updated = db.execute("""
-                UPDATE monitors SET status = ?, latency = ?, message = ?, checked_at = ?,
-                    next_check_at = ? WHERE id = ? AND revision = ? AND paused = 0
-            """, (status, latency, message, now, now + monitor["interval"], monitor["id"], monitor["revision"]))
-            if not updated.rowcount:
+                UPDATE monitors SET status = CASE
+                    WHEN :result = 'down' AND status NOT IN ('confirming', 'down') THEN 'confirming'
+                    WHEN :result = 'unknown' AND status = 'down' THEN 'down'
+                    ELSE :result END,
+                    latency = :latency, message = :message, checked_at = :now,
+                    next_check_at = :next
+                WHERE id = :id AND revision = :revision AND paused = 0
+                RETURNING status
+            """, {
+                "result": status, "latency": latency, "message": message, "now": now,
+                "next": now + monitor["interval"], "id": monitor["id"], "revision": monitor["revision"],
+            }).fetchone()
+            if updated is None:
                 return
             db.execute("""
                 INSERT INTO checks(monitor_id, checked_at, status, latency, message) VALUES (?, ?, ?, ?, ?)
             """, (monitor["id"], now, status, latency, message))
-            if status == "down":
+            if status == "down" and updated["status"] == "down":
                 db.execute("""
                     INSERT OR IGNORE INTO incidents(monitor_id, opened_at, reason) VALUES (?, ?, ?)
                 """, (monitor["id"], now, message))
@@ -484,8 +493,10 @@ class Handler(BaseHTTPRequestHandler):
                         reschedule = paused != bool(monitor["paused"]) or interval != monitor["interval"]
                         db.execute("""
                             UPDATE monitors SET name = ?, interval = ?, paused = ?, next_check_at = ?,
+                                status = CASE WHEN ? AND status = 'confirming' THEN 'pending' ELSE status END,
                                 revision = revision + ? WHERE id = ?
-                        """, (values[0], interval, paused, now if reschedule else monitor["next_check_at"], reschedule, key))
+                        """, (values[0], interval, paused, now if reschedule else monitor["next_check_at"],
+                              reschedule, reschedule, key))
                         outcome = 200, {"ok": True}
                     else:
                         outcome = 405, {"error": "Method not supported."}

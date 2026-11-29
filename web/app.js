@@ -20,9 +20,9 @@ const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColo
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char]));
-const labels = {up: "Operational", down: "Down", paused: "Paused", pending: "Pending", unknown: "Check error"};
+const labels = {up: "Operational", down: "Down", confirming: "Confirming failure", paused: "Paused", pending: "Pending", unknown: "Check error"};
 const kindLabel = {http: "HTTP(S)", ping: "Ping"};
-const colors = {up: "#26a978", down: "#d9554d", paused: "#c08b35", pending: "#879991", unknown: "#7e69ab"};
+const colors = {up: "#26a978", down: "#d9554d", confirming: "#d18c34", paused: "#c08b35", pending: "#879991", unknown: "#7e69ab"};
 const pages = {
   overview: ["Overview", "See how your websites and network endpoints are performing."],
   monitors: ["Monitors", "Configure checks for your websites, APIs, and network devices."],
@@ -124,7 +124,7 @@ function pill(status) {
 }
 
 function countStatuses(monitors) {
-  const counts = {up: 0, down: 0, paused: 0, pending: 0, unknown: 0};
+  const counts = {up: 0, down: 0, confirming: 0, paused: 0, pending: 0, unknown: 0};
   for (const monitor of monitors) counts[statusOf(monitor)] += 1;
   return counts;
 }
@@ -137,7 +137,7 @@ function renderSummary(current) {
   const stats = [
     ["Total monitors", total, `${active} active · ${counts.paused} paused`, "monitor", "neutral"],
     ["Operational", counts.up, "Passing the latest check", "check", ""],
-    ["Down", counts.down, "Failing the latest check", "alert", "red"],
+    ["Down", counts.down, "Confirmed outages", "alert", "red"],
     ["Uptime (24h)", current.uptime == null ? "—" : `${(current.uptime * 100).toFixed(2)}%`, "Successful checks", "gauge", ""],
   ];
   html($("#stats"), stats.map(([label, value, foot, glyph, tone]) => `
@@ -148,7 +148,7 @@ function renderSummary(current) {
   $("#ring-count").textContent = total;
   $("#nav-count").textContent = open;
   $("#nav-count").hidden = !open;
-  html($("#status-legend"), Object.entries(counts).filter(([key, count]) => key !== "unknown" || count).map(([key, count]) =>
+  html($("#status-legend"), Object.entries(counts).filter(([key, count]) => count || !["confirming", "unknown"].includes(key)).map(([key, count]) =>
     `<span class="legend-item"><i class="dot ${key}"></i>${labels[key]}<strong>${count}</strong></span>`
   ).join(""));
   if (view === "overview") {
@@ -284,6 +284,7 @@ function renderMonitors(monitors) {
   const search = $("#search").value.trim().toLowerCase();
   const errorFilter = $('[data-filter="unknown"]');
   errorFilter.hidden = filter !== "unknown" && !monitors.some((monitor) => statusOf(monitor) === "unknown");
+  $('[data-filter="confirming"]').hidden = filter !== "confirming" && !monitors.some((monitor) => statusOf(monitor) === "confirming");
   const filtered = monitors.filter((monitor) => {
     const status = statusOf(monitor);
     return (filter === "all" || filter === status)
@@ -443,6 +444,7 @@ function renderDetail(monitor) {
   html($("#detail-body"), `
     <div class="detail-summary">${pill(statusOf(monitor))}<span class="type-tag">${kindLabel[monitor.kind]}</span><span class="latency">Every ${intervalLabel(monitor.interval)}</span></div>
     <strong>Latest check</strong><p class="detail-message">${escape(timestamp(monitor.checked_at))}${monitor.message ? ` · ${escape(monitor.message)}` : ""}${monitor.latency == null ? "" : ` · ${latencyLabel(monitor.latency)}`}</p>
+    ${statusOf(monitor) === "confirming" ? '<p class="detail-message">If the next check also fails, PeakNet will open an incident.</p>' : ""}
     <strong>Recent results</strong>
     ${monitor.history.length ? `<ul class="detail-history">${monitor.history.slice(-10).reverse().map((check) =>
       `<li><i class="dot ${check.status}"></i><span>${escape(timestamp(check.checked_at))} · ${escape(check.message)}</span><span>${latencyLabel(check.latency)}</span></li>`
