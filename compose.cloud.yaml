@@ -1,0 +1,11 @@
+services:
+  peaknet:
+    environment:
+      SSL_CERT_FILE: /run/peaknet-host-ca.pem
+    volumes:
+      - type: bind
+        source: /etc/ssl/certs/ca-certificates.crt
+        target: /run/peaknet-host-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false

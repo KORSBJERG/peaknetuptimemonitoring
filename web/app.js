@@ -1,0 +1,581 @@
+"use strict";
+
+const icons = {
+  activity: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  alert: '<path d="M11 4 2.7 18a1.3 1.3 0 0 0 1.1 2h16.4a1.3 1.3 0 0 0 1.1-2L13 4a1.2 1.2 0 0 0-2 0ZM12 9v4m0 3h.01"/>',
+  flask: '<path d="M9 3h6m-5 0v7l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M7 15h10"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18 13 13 0 0 1 0-18Z"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  gauge: '<path d="M4 17a9 9 0 1 1 16 0M12 14l4-5"/><circle cx="12" cy="14" r="1.5"/>',
+};
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[char]));
+const labels = {up: "Operational", down: "Down", paused: "Paused", pending: "Pending", unknown: "Check error"};
+const kindLabel = {http: "HTTP(S)", ping: "Ping"};
+const colors = {up: "#26a978", down: "#d9554d", paused: "#c08b35", pending: "#879991", unknown: "#7e69ab"};
+const pages = {
+  overview: ["Overview", "See how your websites and network endpoints are performing."],
+  monitors: ["Monitors", "Configure checks for your websites, APIs, and network devices."],
+  incidents: ["Incidents", "Review service outages and when they recovered."],
+};
+const blank = {monitors: [], hourly: [], incidents: [], uptime: null};
+const rendered = new WeakMap();
+const hour = 3600;
+let live = null;
+let view = "overview";
+let filter = "all";
+let range = 24;
+let editId = null;
+let detailId = null;
+let deleteId = null;
+let chartPoints = [];
+let toastTimer;
+let refreshId = 0;
+let showSample = localStorage.getItem("peaknet-sample") !== "off";
+
+$$("[data-icon]").forEach((element) => { element.innerHTML = icon(element.dataset.icon); });
+
+function sampleData() {
+  const current = Math.floor(Date.now() / 1000);
+  const lastHour = Math.floor(current / hour) * hour;
+  const examples = [
+    ["Customer Portal", "http", "https://portal.example.com", "up", 142],
+    ["Core Router", "ping", "router.example.net", "up", 18],
+    ["Public API", "http", "https://api.example.com/health", "up", 94],
+    ["Office Gateway", "ping", "gateway.example.net", "down", null],
+    ["Main Website", "http", "https://www.example.com", "up", 173],
+    ["Backup Node", "ping", "backup.example.net", "paused", 27],
+    ["Status Page", "http", "https://status.example.com", "up", 115],
+    ["DNS Resolver", "ping", "dns.example.net", "up", 12],
+  ];
+  const monitors = examples.map(([name, kind, target, status, latency], index) => {
+    const history = Array.from({length: 28}, (_, point) => {
+      const down = status === "down" && point >= 21;
+      return {
+        checked_at: current - (28 - point) * 60 - index * 3,
+        status: down ? "down" : "up",
+        latency: down ? null : (latency ?? 33) + (point + index) % 7 - 3,
+        message: down ? "No ICMP echo reply" : kind === "ping" ? "ICMP echo reply" : "HTTP 200",
+      };
+    });
+    return {
+      id: -(index + 1), name, kind, target, status, interval: 60, paused: status === "paused",
+      checked_at: history.at(-1).checked_at, latency, message: history.at(-1).message, history,
+    };
+  });
+  const series = [127, 118, 124, 107, 119, 111, 131, 126, 160, 143, 155, 137, 146, 122, 123, 135, 166, 154, 137, 130, 154, 142, 122, 130];
+  const hourly = Array.from({length: 168}, (_, index) => ({
+    hour: lastHour - (167 - index) * hour,
+    latency: series[index % 24] + (index < 144 ? ((index * 17) % 29) - 14 : 0),
+  }));
+  return {
+    monitors, hourly, uptime: 0.9927,
+    incidents: [
+      {monitor_id: -4, name: "Office Gateway", kind: "ping", reason: "No ICMP echo reply", opened_at: current - 7 * 60, resolved_at: null},
+      {monitor_id: -3, name: "Public API", kind: "http", reason: "HTTP 503", opened_at: current - 98500, resolved_at: current - 97900},
+    ],
+  };
+}
+
+const sample = sampleData();
+const inSample = () => live !== null && live.monitors.length === 0 && showSample;
+const data = () => inSample() ? sample : (live ?? blank);
+const statusOf = (monitor) => monitor.paused ? "paused" : monitor.status;
+const asTime = (stamp) => new Date(stamp * 1000);
+const timestamp = (stamp) => stamp ? asTime(stamp).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : "Never";
+const latencyLabel = (latency) => latency == null ? "—" : `${latency} ms`;
+const intervalLabel = (interval) => {
+  if (interval % 3600 === 0) return `${interval / 3600} hr`;
+  if (interval % 60 === 0) return `${interval / 60} min`;
+  return `${interval} sec`;
+};
+
+function html(element, content) {
+  if (rendered.get(element) !== content) {
+    element.innerHTML = content;
+    rendered.set(element, content);
+  }
+}
+
+function pill(status) {
+  return `<span class="status-pill ${status}"><i class="dot ${status}"></i>${labels[status]}</span>`;
+}
+
+function countStatuses(monitors) {
+  const counts = {up: 0, down: 0, paused: 0, pending: 0, unknown: 0};
+  for (const monitor of monitors) counts[statusOf(monitor)] += 1;
+  return counts;
+}
+
+function renderSummary(current) {
+  const total = current.monitors.length;
+  const counts = countStatuses(current.monitors);
+  const active = total - counts.paused;
+  const open = current.open_incidents ?? current.incidents.filter((item) => !item.resolved_at).length;
+  const stats = [
+    ["Total monitors", total, `${active} active · ${counts.paused} paused`, "monitor", "neutral"],
+    ["Operational", counts.up, "Passing the latest check", "check", ""],
+    ["Down", counts.down, "Failing the latest check", "alert", "red"],
+    ["Uptime (24h)", current.uptime == null ? "—" : `${(current.uptime * 100).toFixed(2)}%`, "Successful checks", "gauge", ""],
+  ];
+  html($("#stats"), stats.map(([label, value, foot, glyph, tone]) => `
+    <article class="stat">
+      <div class="stat-top"><span>${label}</span><span class="stat-icon ${tone}">${icon(glyph)}</span></div>
+      <div class="stat-value">${value}</div><div class="stat-foot">${foot}</div>
+    </article>`).join(""));
+  $("#ring-count").textContent = total;
+  $("#nav-count").textContent = open;
+  $("#nav-count").hidden = !open;
+  html($("#status-legend"), Object.entries(counts).filter(([key, count]) => key !== "unknown" || count).map(([key, count]) =>
+    `<span class="legend-item"><i class="dot ${key}"></i>${labels[key]}<strong>${count}</strong></span>`
+  ).join(""));
+  if (view === "overview") {
+    drawRing(counts, total);
+    drawChart(current.hourly);
+  }
+}
+
+function drawSurface(canvas) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return null;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  return {ctx, width, height};
+}
+
+function drawRing(counts, total) {
+  const canvas = $("#ring");
+  const surface = drawSurface(canvas);
+  if (!surface) return;
+  const {ctx, width, height} = surface;
+  const radius = Math.min(width, height) / 2 - 9;
+  const center = [width / 2, height / 2, radius];
+  ctx.lineWidth = 12;
+  ctx.strokeStyle = "#e8efea";
+  ctx.beginPath();
+  ctx.arc(...center, 0, Math.PI * 2);
+  ctx.stroke();
+  let angle = -Math.PI / 2;
+  const segments = Object.entries(counts).filter(([, count]) => count > 0);
+  for (const [status, count] of segments) {
+    const end = angle + Math.PI * 2 * count / total;
+    const gap = segments.length > 1 ? Math.min(.035, (end - angle) / 4) : 0;
+    ctx.strokeStyle = colors[status];
+    ctx.beginPath();
+    ctx.arc(...center, angle + gap, end - gap);
+    ctx.stroke();
+    angle = end;
+  }
+  canvas.setAttribute("aria-label", Object.entries(counts).map(([key, count]) => `${labels[key]} ${count}`).join(", "));
+}
+
+function drawChart(hourly) {
+  const canvas = $("#chart");
+  const surface = drawSurface(canvas);
+  if (!surface) return;
+  const {ctx, width, height} = surface;
+  const latest = Math.floor(Date.now() / 1000 / hour) * hour;
+  const bucketSize = range === 24 ? 1 : 6;
+  const end = Math.floor(latest / (bucketSize * hour)) * bucketSize * hour;
+  const start = end - (range - bucketSize) * hour;
+  const buckets = new Map();
+  for (const row of hourly) {
+    if (row.latency == null || row.hour < start || row.hour > latest) continue;
+    const key = Math.floor(row.hour / (bucketSize * hour)) * bucketSize * hour;
+    const count = row.latency_count ?? 1;
+    const bucket = buckets.get(key) ?? {sum: 0, count: 0};
+    bucket.sum += row.latency * count;
+    bucket.count += count;
+    buckets.set(key, bucket);
+  }
+  const values = [...buckets].map(([time, bucket]) => [time, bucket.sum / bucket.count]);
+  $("#chart-empty").hidden = values.length > 0;
+  const peak = Math.max(...values.map(([, value]) => value), 1);
+  const step = peak <= 200 ? 50 : Math.ceil(peak / 400) * 100;
+  const max = step * 4;
+  const left = 49, top = 9, right = width - 12, bottom = height - 28;
+  const x = (time) => left + ((time - start) / (end - start)) * (right - left);
+  const y = (value) => bottom - (value / max) * (bottom - top);
+  ctx.font = '10px system-ui';
+  ctx.fillStyle = "#64766e";
+  ctx.strokeStyle = "#e7eee8";
+  ctx.textBaseline = "middle";
+  for (let index = 0; index <= 4; index++) {
+    const position = y(index * step);
+    ctx.beginPath();
+    ctx.moveTo(left, position);
+    ctx.lineTo(right, position);
+    ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillText(`${index * step} ms`, left - 5, position);
+  }
+  const ticks = width < 390 ? 4 : 6;
+  for (let index = 0; index < ticks; index++) {
+    const snapped = index === ticks - 1 ? end : start + Math.round((end - start) / hour * index / (ticks - 1)) * hour;
+    const time = asTime(snapped);
+    const label = range === 24
+      ? time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hourCycle: "h23"})
+      : time.toLocaleDateString([], {month: "short", day: "numeric"});
+    ctx.textAlign = index === 0 ? "left" : index === ticks - 1 ? "right" : "center";
+    ctx.fillText(label, x(snapped), height - 12);
+  }
+  chartPoints = values.map(([time, value]) => ({time, value, x: x(time), y: y(value)}));
+  if (!chartPoints.length) $("#chart-tooltip").hidden = true;
+  const groups = [];
+  for (const point of chartPoints) {
+    const group = groups.at(-1);
+    if (!group || point.time - group.at(-1).time > bucketSize * hour) groups.push([point]);
+    else group.push(point);
+  }
+  const fill = ctx.createLinearGradient(0, top, 0, bottom);
+  fill.addColorStop(0, "#96d9b7a0");
+  fill.addColorStop(1, "#dbf2e52a");
+  for (const points of groups) {
+    const first = points[0];
+    if (points.length === 1) {
+      ctx.beginPath();
+      ctx.arc(first.x, first.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = "#248e65";
+      ctx.fill();
+      continue;
+    }
+    ctx.beginPath();
+    ctx.moveTo(first.x, first.y);
+    for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
+    ctx.strokeStyle = "#248e65";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.lineTo(points.at(-1).x, bottom);
+    ctx.lineTo(first.x, bottom);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  canvas.setAttribute("aria-label", `Response time over ${range === 24 ? "24 hours" : "7 days"}${values.length ? `, latest average ${Math.round(values.at(-1)[1])} ms` : ", no checks yet"}`);
+}
+
+function renderMonitors(monitors) {
+  const search = $("#search").value.trim().toLowerCase();
+  const errorFilter = $('[data-filter="unknown"]');
+  errorFilter.hidden = filter !== "unknown" && !monitors.some((monitor) => statusOf(monitor) === "unknown");
+  const filtered = monitors.filter((monitor) => {
+    const status = statusOf(monitor);
+    return (filter === "all" || filter === status)
+      && `${monitor.name} ${monitor.target}`.toLowerCase().includes(search);
+  });
+  $("#monitor-count").textContent = monitors.length;
+  $("#monitor-empty").hidden = Boolean(filtered.length);
+  const empty = monitors.length
+    ? "<strong>No matching monitors</strong>Try another search or status filter."
+    : "<strong>No monitors yet</strong>Add an HTTP(S) or Ping monitor to start collecting results.";
+  html($("#monitor-empty"), empty);
+  html($("#monitor-rows"), filtered.map((monitor) => {
+    const recent = monitor.history.slice(-20);
+    const history = Array.from({length: 20 - recent.length}, () => '<i class="history-bar" aria-hidden="true"></i>').concat(
+      recent.map((item) => `<i class="history-bar ${item.status}" title="${escape(`${timestamp(item.checked_at)} · ${labels[item.status]}`)}" aria-hidden="true"></i>`)
+    ).join("");
+    const passing = recent.filter((item) => item.status === "up").length;
+    const failed = recent.filter((item) => item.status === "down").length;
+    const errors = recent.length - passing - failed;
+    return `<tr>
+      <td><div class="monitor-name"><span class="type-icon ${monitor.kind}">${icon(monitor.kind === "ping" ? "activity" : "globe")}</span><span>
+      <button class="monitor-link" type="button" data-detail="${monitor.id}" title="${escape(monitor.name)}">${escape(monitor.name)}</button>
+      <span class="monitor-target" title="${escape(monitor.target)}">${escape(monitor.target)}</span></span></div></td>
+      <td><span class="type-tag">${kindLabel[monitor.kind]}</span></td>
+      <td>${pill(statusOf(monitor))}</td>
+      <td class="latency">${latencyLabel(monitor.latency)}</td>
+      <td><span class="history" role="img" aria-label="${passing} successful, ${failed} failed, ${errors} check errors">${history}</span></td>
+      <td><button class="icon-button" type="button" data-detail="${monitor.id}" aria-label="View ${escape(monitor.name)}">${icon("chevron")}</button></td>
+    </tr>`;
+  }).join(""));
+}
+
+function renderIncidents(incidents) {
+  html($("#incident-rows"), incidents.length ? incidents.map((incident) => `
+    <div class="incident-row">
+      <div><button type="button" class="monitor-link" data-detail="${incident.monitor_id}">${escape(incident.name)}</button>
+      <p>${incident.source === "uptimerobot" ? "UptimeRobot · " : ""}${escape(incident.reason)} · Opened ${escape(timestamp(incident.opened_at))}</p>
+      ${incident.resolved_at ? `<p>Recovered ${escape(timestamp(incident.resolved_at))}</p>` : ""}</div>
+      ${incident.resolved_at ? '<span class="status-pill up"><i class="dot up"></i>Recovered</span>'
+        : incident.source === "uptimerobot" ? '<span class="status-pill">No recovery in source history</span>'
+        : '<span class="status-pill down"><i class="dot down"></i>Open</span>'}
+    </div>`).join("") : '<div class="empty"><strong>No incidents recorded</strong>Failed checks will appear here.</div>');
+}
+
+function render() {
+  const current = data();
+  $("#demo-toggle").hidden = live === null || live.monitors.length > 0;
+  $("#demo-action").textContent = inSample() ? "Switch to live workspace" : "Show sample dashboard";
+  $("#demo-toggle").querySelector("strong").textContent = inSample() ? "Sample data" : "Live workspace";
+  renderSummary(current);
+  renderMonitors(current.monitors);
+  renderIncidents(current.incidents);
+  if ($("#detail-dialog").open) {
+    const monitor = current.monitors.find((item) => item.id === detailId);
+    if (monitor) renderDetail(monitor);
+    else $("#detail-dialog").close();
+  }
+}
+
+function navigate() {
+  view = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  $("#breadcrumb").textContent = $("#page-title").textContent = pages[view][0];
+  $("#page-subtitle").textContent = pages[view][1];
+  $("#overview").hidden = view !== "overview";
+  $("#inventory").hidden = view === "incidents";
+  $("#incidents").hidden = view !== "incidents";
+  $$("[data-view]").forEach((link) => {
+    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  render();
+}
+
+async function api(path, method = "GET", body) {
+  const options = {method, signal: AbortSignal.timeout(12000)};
+  if (method !== "GET") {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify(body ?? {});
+  }
+  const response = await fetch(`/api/${path}`, options);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? "Request failed.");
+  return result;
+}
+
+async function refresh() {
+  const request = ++refreshId;
+  try {
+    const current = await api("dashboard");
+    if (request !== refreshId) return;
+    live = current;
+    $("#engine").className = "engine online";
+    $("#engine-label").textContent = "Engine online";
+    $("#page-error").hidden = true;
+    render();
+  } catch (error) {
+    if (request !== refreshId) return;
+    $("#engine").className = "engine offline";
+    $("#engine-label").textContent = "Engine offline";
+    $("#page-error").hidden = false;
+  }
+}
+
+function notify(message, error = false) {
+  const toast = $("#toast");
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.classList.toggle("error", error);
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 5000);
+}
+
+const form = $("#monitor-form");
+
+function updateKind() {
+  const isPing = form.elements.kind.value === "ping";
+  const target = form.elements.target;
+  target.type = isPing ? "text" : "url";
+  target.placeholder = isPing ? "router.example.net" : "https://example.com";
+  $("#target-label").textContent = isPing ? "Hostname or IP address" : "URL";
+  $("#target-help").textContent = isPing ? "PeakNet sends an ICMP echo request." : "Responses from HTTP 200–399 are successful.";
+}
+
+function openForm(monitor) {
+  form.reset();
+  editId = monitor?.id ?? null;
+  $("#form-error").hidden = true;
+  $("#monitor-dialog-title").textContent = monitor ? "Edit monitor" : "Add monitor";
+  $("#monitor-dialog-subtitle").textContent = monitor ? "Update the name or check interval." : "Choose what PeakNet should check.";
+  $("#save-monitor").textContent = monitor ? "Save changes" : "Create monitor";
+  $("#kind-field").disabled = Boolean(monitor);
+  form.elements.target.readOnly = Boolean(monitor);
+  const select = form.elements.interval;
+  select.querySelector("[data-custom]")?.remove();
+  if (monitor) {
+    form.elements.kind.value = monitor.kind;
+    form.elements.name.value = monitor.name;
+    form.elements.target.value = monitor.target;
+    if (![...select.options].some((option) => Number(option.value) === monitor.interval)) {
+      const option = new Option(`Every ${intervalLabel(monitor.interval)}`, monitor.interval);
+      option.dataset.custom = "true";
+      select.add(option);
+    }
+    select.value = monitor.interval;
+  }
+  updateKind();
+  $("#monitor-dialog").showModal();
+  form.elements.name.focus();
+}
+
+function renderDetail(monitor) {
+  $("#detail-title").textContent = monitor.name;
+  $("#detail-target").textContent = monitor.target;
+  html($("#detail-body"), `
+    <div class="detail-summary">${pill(statusOf(monitor))}<span class="type-tag">${kindLabel[monitor.kind]}</span><span class="latency">Every ${intervalLabel(monitor.interval)}</span></div>
+    <strong>Latest check</strong><p class="detail-message">${escape(timestamp(monitor.checked_at))}${monitor.message ? ` · ${escape(monitor.message)}` : ""}${monitor.latency == null ? "" : ` · ${latencyLabel(monitor.latency)}`}</p>
+    <strong>Recent results</strong>
+    ${monitor.history.length ? `<ul class="detail-history">${monitor.history.slice(-10).reverse().map((check) =>
+      `<li><i class="dot ${check.status}"></i><span>${escape(timestamp(check.checked_at))} · ${escape(check.message)}</span><span>${latencyLabel(check.latency)}</span></li>`
+    ).join("")}</ul>` : '<p class="detail-message">No checks have completed yet.</p>'}
+    ${monitor.imported_latency?.length ? `
+      <p class="detail-message"><strong>UptimeRobot response times</strong></p>
+      <ul class="detail-history">${monitor.imported_latency.map((check) =>
+        `<li><i class="dot"></i><span>${escape(timestamp(check.checked_at))}</span><span>${latencyLabel(check.latency)}</span></li>`
+      ).join("")}</ul>` : ""}
+    ${monitor.id < 0 ? '<p class="detail-message">Sample monitor. Add your own monitor to run live checks.</p>' : ""}
+  `);
+  html($("#detail-actions"), monitor.id < 0
+    ? '<button type="button" class="button secondary" data-close>Close</button>'
+    : `<button type="button" class="button secondary" data-action="delete">Delete</button>
+       <button type="button" class="button secondary" data-action="edit">Edit</button>
+       <button type="button" class="button secondary" data-action="pause">${monitor.paused ? "Resume" : "Pause"}</button>
+       <button type="button" class="button primary" data-action="check" ${monitor.paused ? "disabled" : ""}>Check now</button>`);
+}
+
+function openDetail(id) {
+  const monitor = data().monitors.find((item) => item.id === id);
+  if (!monitor) return;
+  detailId = id;
+  $("#detail-error").hidden = true;
+  renderDetail(monitor);
+  $("#detail-dialog").showModal();
+}
+
+form.addEventListener("change", (event) => {
+  if (event.target.name === "kind") updateKind();
+});
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const save = $("#save-monitor");
+  save.disabled = true;
+  $("#form-error").hidden = true;
+  const payload = {name: form.elements.name.value, interval: Number(form.elements.interval.value)};
+  const updating = editId !== null;
+  try {
+    if (updating) await api(`monitors/${editId}`, "PATCH", payload);
+    else {
+      await api("monitors", "POST", {...payload, kind: form.elements.kind.value, target: form.elements.target.value});
+      showSample = false;
+      localStorage.setItem("peaknet-sample", "off");
+      $("#search").value = "";
+      $('[data-filter="all"]').click();
+      if (view === "incidents") location.hash = "monitors";
+    }
+    $("#monitor-dialog").close();
+    notify(updating ? "Monitor updated." : "Monitor created. First check queued.");
+    await refresh();
+  } catch (error) {
+    $("#form-error").textContent = error.message;
+    $("#form-error").hidden = false;
+  } finally {
+    save.disabled = false;
+  }
+});
+
+$("#detail-actions").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const monitor = data().monitors.find((item) => item.id === detailId);
+  if (!monitor) return;
+  const action = button.dataset.action;
+  if (action === "edit") {
+    $("#detail-dialog").close();
+    openForm(monitor);
+  } else if (action === "delete") {
+    deleteId = monitor.id;
+    $("#detail-dialog").close();
+    $("#delete-description").textContent = `Delete ${monitor.name} and its recorded checks and incidents?`;
+    $("#delete-dialog").showModal();
+    $("#delete-dialog [data-close]").focus();
+  } else {
+    button.disabled = true;
+    $("#detail-error").hidden = true;
+    try {
+      if (action === "pause") {
+        await api(`monitors/${monitor.id}`, "PATCH", {paused: !monitor.paused});
+        notify(monitor.paused ? "Monitor resumed." : "Monitor paused.");
+      } else {
+        await api(`monitors/${monitor.id}/check`, "POST");
+        notify("Check queued.");
+      }
+      await refresh();
+    } catch (error) {
+      $("#detail-error").textContent = error.message;
+      $("#detail-error").hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  }
+});
+
+$("#confirm-delete").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await api(`monitors/${deleteId}`, "DELETE");
+    $("#delete-dialog").close();
+    notify("Monitor deleted.");
+    await refresh();
+  } catch (error) {
+    $("#delete-dialog").close();
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.addEventListener("click", (event) => {
+  const closer = event.target.closest("[data-close]");
+  if (closer) closer.closest("dialog").close();
+  const detail = event.target.closest("[data-detail]");
+  if (detail) openDetail(Number(detail.dataset.detail));
+});
+$("#add-monitor").addEventListener("click", () => openForm());
+$("#search").addEventListener("input", () => renderMonitors(data().monitors));
+$("#demo-toggle").addEventListener("click", () => {
+  showSample = !showSample;
+  localStorage.setItem("peaknet-sample", showSample ? "on" : "off");
+  render();
+});
+$$("[data-filter]").forEach((button) => button.addEventListener("click", () => {
+  filter = button.dataset.filter;
+  $$("[data-filter]").forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+  renderMonitors(data().monitors);
+}));
+$$("[data-range]").forEach((button) => button.addEventListener("click", () => {
+  range = Number(button.dataset.range);
+  $$("[data-range]").forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+  $("#chart-tooltip").hidden = true;
+  drawChart(data().hourly);
+}));
+$("#chart").addEventListener("pointermove", (event) => {
+  const tooltip = $("#chart-tooltip");
+  if (!chartPoints.length) return;
+  const distance = (point) => Math.abs(point.x - event.offsetX);
+  const nearest = chartPoints.reduce((closest, point) => distance(point) < distance(closest) ? point : closest);
+  tooltip.hidden = distance(nearest) > 24;
+  tooltip.textContent = `${timestamp(nearest.time)} · ${Math.round(nearest.value)} ms`;
+});
+$("#chart").addEventListener("pointerleave", () => { $("#chart-tooltip").hidden = true; });
+new ResizeObserver(() => {
+  if (view === "overview") drawChart(data().hourly);
+}).observe($("#chart"));
+window.addEventListener("hashchange", navigate);
+navigate();
+refresh();
+setInterval(refresh, 4000);

@@ -1,0 +1,17 @@
+services:
+  peaknet:
+    build: .
+    ports:
+      - "127.0.0.1:${PEAKNET_PORT:-8000}:8000"
+    volumes:
+      - peaknet-data:/data
+    sysctls:
+      net.ipv4.ping_group_range: "10001 10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  peaknet-data:

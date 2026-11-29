@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#112720">
+  <title>PeakNet | Uptime monitoring</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview" aria-label="PeakNet overview">
+      <span class="brand-mark" data-icon="activity"></span>
+      <span><strong>PeakNet</strong><small>Uptime monitoring</small></span>
+    </a>
+    <nav aria-label="Workspace">
+      <span class="nav-label">Workspace</span>
+      <a href="#overview" data-view="overview"><span data-icon="grid"></span>Overview</a>
+      <a href="#monitors" data-view="monitors"><span data-icon="monitor"></span>Monitors</a>
+      <a href="#incidents" data-view="incidents"><span data-icon="alert"></span>Incidents<span class="nav-count" id="nav-count" hidden></span></a>
+    </nav>
+    <div class="sidebar-bottom">
+      <button type="button" id="demo-toggle" class="demo-toggle" hidden>
+        <span data-icon="flask"></span><span><strong>Sample data</strong><small id="demo-action">Switch to live workspace</small></span><span data-icon="chevron"></span>
+      </button>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div class="breadcrumbs">Workspace <span data-icon="chevron"></span> <strong id="breadcrumb">Overview</strong></div>
+      <div class="engine" id="engine"><span></span><span id="engine-label">Connecting to engine</span></div>
+    </header>
+    <div class="workspace">
+      <header class="page-header">
+        <div>
+          <h1 id="page-title">Overview</h1>
+          <p id="page-subtitle">See how your websites and network endpoints are performing.</p>
+        </div>
+        <button type="button" class="button primary" id="add-monitor"><span data-icon="plus"></span>Add monitor</button>
+      </header>
+      <div id="page-error" class="page-error" role="alert" hidden>Could not reach the monitoring engine. Reconnecting automatically.</div>
+      <div id="overview">
+        <section class="stats" id="stats" aria-label="Monitoring summary"></section>
+        <div class="insights">
+          <section class="panel trend" aria-labelledby="trend-title">
+            <header class="panel-header">
+              <div><h2 id="trend-title">Response time</h2><p>Average latency of successful checks</p></div>
+              <div class="segmented" aria-label="Chart time range">
+                <button type="button" data-range="24" aria-pressed="true">24h</button>
+                <button type="button" data-range="168" aria-pressed="false">7d</button>
+              </div>
+            </header>
+            <div class="chart-container">
+              <canvas id="chart" role="img" aria-label="Response time over the last 24 hours"></canvas>
+              <div id="chart-empty" class="chart-empty" hidden>Response times will appear after your first successful check.</div>
+              <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+            <div class="chart-footer"><span></span>Average response time</div>
+          </section>
+          <section class="panel distribution" aria-labelledby="distribution-title">
+            <header class="panel-header">
+              <div><h2 id="distribution-title">Current status</h2><p>Across all monitors</p></div>
+            </header>
+            <div class="ring-wrap">
+              <canvas id="ring" role="img" aria-label="Monitor status distribution"></canvas>
+              <div class="ring-label"><strong id="ring-count">–</strong><span>Monitors</span></div>
+            </div>
+            <div class="status-legend" id="status-legend"></div>
+          </section>
+        </div>
+      </div>
+      <section class="panel inventory" id="inventory" aria-labelledby="inventory-title">
+        <header class="panel-header">
+          <div><h2 id="inventory-title">Monitors <span id="monitor-count" class="count-badge"></span></h2><p>Manage endpoints and view recent checks.</p></div>
+          <label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="Search monitors…" aria-label="Search monitors"></label>
+        </header>
+        <div id="filters" class="filters" aria-label="Filter monitors">
+          <button type="button" data-filter="all" aria-pressed="true">All monitors</button>
+          <button type="button" data-filter="up" aria-pressed="false"><i class="dot up"></i>Operational</button>
+          <button type="button" data-filter="down" aria-pressed="false"><i class="dot down"></i>Down</button>
+          <button type="button" data-filter="paused" aria-pressed="false"><i class="dot paused"></i>Paused</button>
+          <button type="button" data-filter="pending" aria-pressed="false"><i class="dot pending"></i>Pending</button>
+          <button type="button" data-filter="unknown" aria-pressed="false" hidden><i class="dot unknown"></i>Check errors</button>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Monitor</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Latency</th><th scope="col">Recent checks</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody id="monitor-rows"></tbody>
+          </table>
+        </div>
+        <div id="monitor-empty" class="empty" hidden></div>
+      </section>
+      <section class="panel" id="incidents" aria-labelledby="incidents-title" hidden>
+        <header class="panel-header">
+          <div><h2 id="incidents-title">Incident history</h2><p>Outages and recoveries recorded by your checks.</p></div>
+        </header>
+        <div id="incident-rows"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="monitor-dialog" aria-labelledby="monitor-dialog-title">
+    <form id="monitor-form">
+      <header class="dialog-header"><div><h2 id="monitor-dialog-title">Add monitor</h2><p id="monitor-dialog-subtitle">Choose what PeakNet should check.</p></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
+      <div class="dialog-content">
+        <fieldset id="kind-field">
+          <legend>Monitor type</legend>
+          <div class="kind-options">
+            <label><input type="radio" name="kind" value="http" checked><span><i data-icon="globe"></i><strong>HTTP(S)</strong><small>Website or API</small></span></label>
+            <label><input type="radio" name="kind" value="ping"><span><i data-icon="activity"></i><strong>Ping</strong><small>Server or network device</small></span></label>
+          </div>
+        </fieldset>
+        <label class="form-field">Monitor name<input name="name" required maxlength="80" placeholder="e.g. Customer portal"></label>
+        <label class="form-field"><span id="target-label">URL</span><input name="target" required maxlength="2048" placeholder="https://example.com"><small id="target-help">Responses from HTTP 200–399 are successful.</small></label>
+        <label class="form-field">Check interval<select name="interval">
+          <option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option>
+          <option value="60" selected>Every minute</option><option value="300">Every 5 minutes</option>
+          <option value="900">Every 15 minutes</option><option value="1800">Every 30 minutes</option>
+          <option value="3600">Every hour</option><option value="86400">Every 24 hours</option>
+        </select></label>
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="button" class="button secondary" data-close>Cancel</button><button type="submit" class="button primary" id="save-monitor">Create monitor</button></footer>
+    </form>
+  </dialog>
+  <dialog id="detail-dialog" aria-labelledby="detail-title">
+    <header class="dialog-header"><div><h2 id="detail-title"></h2><p id="detail-target"></p></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
+    <div id="detail-body" class="dialog-content"></div>
+    <p id="detail-error" class="form-error" role="alert" hidden></p>
+    <div id="detail-actions" class="dialog-footer"></div>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <header class="dialog-header"><div><h2 id="delete-title">Delete monitor?</h2><p id="delete-description"></p></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
+    <footer class="dialog-footer"><button type="button" class="button secondary" data-close>Cancel</button><button type="button" class="button danger" id="confirm-delete">Delete monitor</button></footer>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
