@@ -106,15 +106,20 @@
       <section id="monitor-page" hidden aria-label="Monitor details">
         <div class="monitor-page-toolbar">
           <a class="button secondary" href="#monitors">← All monitors</a>
-          <button class="button secondary" type="button" id="manage-monitor" hidden>Manage monitor</button>
+          <div class="page-actions">
+            <button class="button secondary" type="button" id="share-monitor" hidden>Share status</button>
+            <button class="button secondary" type="button" id="manage-monitor" hidden>Manage monitor</button>
+          </div>
         </div>
         <p class="empty" id="monitor-page-message" hidden></p>
         <div id="monitor-page-content" hidden>
           <div class="stats monitor-stats" id="monitor-stats"></div>
+          <div class="panel monitor-insights" id="monitor-insights"></div>
           <section class="panel monitor-panel" aria-labelledby="monitor-latency-title">
             <header class="panel-header">
               <div><h2 id="monitor-latency-title">Response time</h2><p>Latency of successful checks</p></div>
               <div class="segmented" aria-label="Monitor chart time range">
+                <button type="button" data-monitor-range="1" aria-pressed="false">1h</button>
                 <button type="button" data-monitor-range="24" aria-pressed="true">24h</button>
                 <button type="button" data-monitor-range="168" aria-pressed="false">7d</button>
                 <button type="button" data-monitor-range="720" aria-pressed="false">30d</button>
@@ -131,7 +136,7 @@
             <header class="panel-header"><div><h2 id="monitor-incidents-title">Incident history</h2><p>Latest live incidents and imported outages</p></div></header>
             <div id="monitor-incidents"></div>
           </section>
-          <section class="panel monitor-panel" aria-labelledby="monitor-checks-title">
+          <section class="panel monitor-panel" id="monitor-checks-panel" aria-labelledby="monitor-checks-title">
             <header class="panel-header"><div><h2 id="monitor-checks-title">Recent checks</h2><p>Individual results from the monitoring engine</p></div></header>
             <div id="monitor-checks"></div>
           </section>
@@ -139,6 +144,18 @@
       </section>
     </div>
   </main>
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <header class="dialog-header"><div><h2 id="share-title">Share monitor status</h2><p>Anyone with the link can view this monitor’s status and history.</p></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
+    <div class="dialog-content">
+      <label class="form-field" id="share-field" hidden>Client status link<input id="share-url" type="url" readonly></label>
+      <p id="share-message" class="detail-message" role="status"></p>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="button secondary" id="revoke-share" hidden>Revoke link</button>
+      <button type="button" class="button primary" id="copy-share" hidden>Copy link</button>
+      <button type="button" class="button primary" id="create-share">Create link</button>
+    </footer>
+  </dialog>
   <dialog id="admin-dialog" aria-labelledby="admin-title">
     <header class="dialog-header"><div><h2 id="admin-title">Administration</h2></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>
     <div class="dialog-content admin-tools">

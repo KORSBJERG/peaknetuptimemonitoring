@@ -103,6 +103,7 @@ const data = () => inSample() ? sample : (live ?? {
   })),
 });
 const statusOf = (monitor) => monitor.paused ? "paused" : monitor.status;
+const publicToken = /^\/s\/([A-Za-z0-9_-]{32})$/.exec(location.pathname)?.[1];
 let profileId = null;
 let profile = null;
 let profileError = false;
@@ -206,14 +207,15 @@ function drawChart(hourly, hours = range, prefix = "") {
   const surface = drawSurface(canvas);
   if (!surface) return;
   const {ctx, width, height} = surface;
-  const latest = Math.floor(Date.now() / 1000 / hour) * hour;
-  const bucketSize = hours === 24 ? 1 : hours === 168 ? 6 : 24;
-  const end = Math.floor(latest / (bucketSize * hour)) * bucketSize * hour;
-  const start = end - (hours - bucketSize) * hour;
+  const interval = hours === 1 ? 60 : hours === 24 ? hour : hours === 168 ? 6 * hour : 24 * hour;
+  const latest = Math.floor(Date.now() / 1000 / interval) * interval;
+  const end = latest;
+  const start = end - hours * hour + interval;
   const buckets = new Map();
   for (const row of hourly) {
-    if (row.latency == null || row.hour < start || row.hour > latest) continue;
-    const key = Math.floor(row.hour / (bucketSize * hour)) * bucketSize * hour;
+    if (row.latency == null || row.hour > Date.now() / 1000) continue;
+    const key = Math.floor(row.hour / interval) * interval;
+    if (key < start) continue;
     const count = row.latency_count ?? 1;
     const bucket = buckets.get(key) ?? {sum: 0, count: 0};
     bucket.sum += row.latency * count;
@@ -243,9 +245,10 @@ function drawChart(hourly, hours = range, prefix = "") {
   }
   const ticks = width < 390 ? 4 : 6;
   for (let index = 0; index < ticks; index++) {
-    const snapped = index === ticks - 1 ? end : start + Math.round((end - start) / hour * index / (ticks - 1)) * hour;
+    const tick = hours === 1 ? 60 : hour;
+    const snapped = index === ticks - 1 ? end : start + Math.round((end - start) / tick * index / (ticks - 1)) * tick;
     const time = asTime(snapped);
-    const label = hours === 24
+    const label = hours <= 24
       ? time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hourCycle: "h23"})
       : time.toLocaleDateString([], {month: "short", day: "numeric"});
     ctx.textAlign = index === 0 ? "left" : index === ticks - 1 ? "right" : "center";
@@ -258,7 +261,7 @@ function drawChart(hourly, hours = range, prefix = "") {
   const groups = [];
   for (const point of pointsForChart) {
     const group = groups.at(-1);
-    if (!group || point.time - group.at(-1).time > bucketSize * hour) groups.push([point]);
+    if (!group || point.time - group.at(-1).time > interval) groups.push([point]);
     else group.push(point);
   }
   const fill = ctx.createLinearGradient(0, top, 0, bottom);
@@ -285,7 +288,8 @@ function drawChart(hourly, hours = range, prefix = "") {
     ctx.fillStyle = fill;
     ctx.fill();
   }
-  canvas.setAttribute("aria-label", `Response time over ${hours === 24 ? "24 hours" : `${hours / 24} days`}${values.length ? `, latest average ${Math.round(values.at(-1)[1])} ms` : ", no checks yet"}`);
+  const period = hours === 1 ? "1 hour" : hours === 24 ? "24 hours" : `${hours / 24} days`;
+  canvas.setAttribute("aria-label", `Response time over ${period}${values.length ? `, latest average ${Math.round(values.at(-1)[1])} ms` : ", no checks yet"}`);
 }
 
 function renderMonitors(monitors) {
@@ -361,17 +365,24 @@ function outageDuration(seconds) {
 }
 
 function renderMonitorPage(current) {
-  const monitor = current.monitors.find((item) => item.id === profileId);
+  const monitor = publicToken ? profile?.monitor : current.monitors.find((item) => item.id === profileId);
   const message = $("#monitor-page-message");
   message.hidden = Boolean(monitor);
   $("#monitor-page-content").hidden = !monitor;
-  $("#manage-monitor").hidden = !monitor || monitor.id < 0;
+  $("#manage-monitor").hidden = Boolean(publicToken) || !monitor || monitor.id < 0;
+  $("#share-monitor").hidden = !live?.signed_in || !monitor || monitor.id < 0;
+  $("#monitor-checks-panel").hidden = Boolean(publicToken);
   if (!monitor) {
-    message.textContent = live ? "This monitor could not be found." : "Waiting for the monitor list.";
+    if (publicToken) {
+      $("#page-title").textContent = "Monitor status";
+      $("#page-subtitle").textContent = "";
+    }
+    message.textContent = publicToken ? profileError ? "This status link is unavailable." : "Loading status…"
+      : live ? "This monitor could not be found." : "Waiting for the monitor list.";
     return;
   }
   $("#page-title").textContent = monitor.name;
-  $("#page-subtitle").textContent = `${kindLabel[monitor.kind]} · ${monitor.target}`;
+  $("#page-subtitle").textContent = publicToken ? `${kindLabel[monitor.kind]} monitor` : `${kindLabel[monitor.kind]} · ${monitor.target}`;
   const hourly = profile?.hourly ?? [];
   const latest = Math.floor(Date.now() / 1000 / hour) * hour;
   const byHour = new Map(hourly.map((item) => [item.hour, item]));
@@ -388,14 +399,21 @@ function renderMonitorPage(current) {
     const uptime = point?.uptime == null ? "—" : `${(point.uptime * 100).toFixed(2)}%`;
     return `<div class="stat"><div class="stat-top">Uptime · ${label}</div><div class="stat-value">${uptime}</div>
       <div class="stat-foot">${point?.total ? `${point.total.toLocaleString()} live checks` : "No live checks in this period"}</div>
+      ${point ? `<div class="stat-foot">${point.incident_count} live incidents · ${outageDuration(point.downtime_seconds)} down</div>` : ""}
       ${hours === 24 ? `<div class="history monitor-hours" role="img" aria-label="24 hourly check results">${bars}</div>` : ""}</div>`;
   }).join("");
   html($("#monitor-stats"), `
     <div class="stat monitor-current"><div class="stat-top">Current status</div><div class="monitor-current-status">${pill(statusOf(monitor))}</div>
-    <div class="stat-foot">${escape(monitor.message ?? "Waiting for the first check")}</div>
+    <div class="stat-foot">${escape(monitor.message ?? "")}</div>
+    ${profile?.status_since ? `<div class="stat-foot">Observed for ${outageDuration(Math.max(0, Math.floor(Date.now() / 1000) - profile.status_since))}</div>` : ""}
     <div class="monitor-last"><strong>Last check</strong> ${escape(timestamp(monitor.checked_at))} <span>· Every ${intervalLabel(monitor.interval)}</span></div></div>
     ${uptimeCards}`);
-  drawChart(hourly, profileRange, "monitor-");
+  html($("#monitor-insights"), `
+    <div><strong>Monitoring location</strong><span>PeakNet server</span></div>
+    <div><strong>Mean time between outages</strong><span>${profile?.mtbf_seconds == null ? "Fewer than two live outages in 30 days" : `${outageDuration(Math.round(profile.mtbf_seconds))} · last 30 days`}</span></div>
+    ${profile?.notification_email !== undefined ? `<div><strong>Alert recipient</strong><span>${escape(profile.notification_email || "Email alerts off")}</span></div>` : ""}
+  `);
+  drawChart(profileRange === 1 ? profile?.minute ?? [] : hourly, profileRange, "monitor-");
   $("#monitor-chart-empty").textContent = profileError ? "Could not load monitor statistics."
     : !profile && monitor.id > 0 ? "Loading response times…" : "No successful response-time samples in this period.";
   const stats = profile?.windows[profileRange];
@@ -412,7 +430,7 @@ function renderMonitorPage(current) {
       <span class="monitor-incident-duration">${duration}</span>
       <span class="status-pill ${row.resolved_at ? "up" : imported ? "" : "down"}">${state}</span></div>`;
   }).join("") : '<div class="empty">No incidents recorded for this monitor.</div>');
-  html($("#monitor-checks"), monitor.history.length ? `<ul class="detail-history monitor-check-history">${monitor.history.slice(-10).reverse().map((check) =>
+  html($("#monitor-checks"), monitor.history?.length ? `<ul class="detail-history monitor-check-history">${monitor.history.slice(-10).reverse().map((check) =>
     `<li><i class="dot ${check.status}"></i><span>${escape(timestamp(check.checked_at))} · ${escape(check.message)}</span><span>${latencyLabel(check.latency)}</span></li>`
   ).join("")}</ul>` : '<div class="empty">No checks have completed yet.</div>');
 }
@@ -690,6 +708,58 @@ document.addEventListener("click", (event) => {
 
 $("#manage-monitor").addEventListener("click", () => openDetail(profileId));
 
+let shareId = null;
+function showShare(path) {
+  const exists = Boolean(path);
+  $("#share-field").hidden = !exists;
+  $("#copy-share").hidden = !exists;
+  $("#revoke-share").hidden = !exists;
+  $("#create-share").hidden = exists;
+  $("#share-url").value = path ? new URL(path, location.origin).href : "";
+}
+$("#share-monitor").addEventListener("click", async () => {
+  const button = $("#share-monitor");
+  const selected = profileId;
+  button.disabled = true;
+  try {
+    const result = await api(`monitors/${selected}/share`);
+    if (profileId !== selected) return;
+    shareId = selected;
+    $("#share-message").textContent = "";
+    showShare(result.path);
+    $("#share-dialog").showModal();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+for (const [id, method] of [["create-share", "POST"], ["revoke-share", "DELETE"]]) {
+  $(`#${id}`).addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await api(`monitors/${shareId}/share`, method);
+      showShare(result.path);
+      $("#share-message").textContent = result.path ? "Client link created." : "The old link no longer works.";
+    } catch (error) {
+      $("#share-message").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+$("#copy-share").addEventListener("click", async () => {
+  const input = $("#share-url");
+  try {
+    await navigator.clipboard.writeText(input.value);
+    $("#share-message").textContent = "Client link copied.";
+  } catch {
+    input.select();
+    $("#share-message").textContent = "Copy the selected link.";
+  }
+});
+
 $("#login-dialog").addEventListener("cancel", (event) => event.preventDefault());
 
 $("#open-admin").addEventListener("click", () => $("#admin-dialog").showModal());
@@ -940,9 +1010,37 @@ new ResizeObserver(() => {
   if (view === "overview") drawChart(data().hourly);
 }).observe($("#chart"));
 new ResizeObserver(() => {
-  if (view === "profile") drawChart(profile?.hourly ?? [], profileRange, "monitor-");
+  if (view === "profile") drawChart((profileRange === 1 ? profile?.minute : profile?.hourly) ?? [], profileRange, "monitor-");
 }).observe($("#monitor-chart"));
-window.addEventListener("hashchange", navigate);
-navigate();
-refresh();
-setInterval(refresh, 4000);
+
+async function refreshShared() {
+  try {
+    profile = await api(`s/${publicToken}`);
+    profileError = false;
+  } catch {
+    profile = null;
+    profileError = true;
+  }
+  renderMonitorPage(blank);
+}
+
+if (publicToken) {
+  document.body.classList.add("shared-view");
+  $("#breadcrumb").textContent = "Shared status";
+  $("#page-title").textContent = "Monitor status";
+  $("#page-subtitle").textContent = "";
+  $("#engine").hidden = true;
+  $("#overview").hidden = true;
+  $("#inventory").hidden = true;
+  $("#workspace-actions").hidden = true;
+  $("#monitor-page").hidden = false;
+  view = "profile";
+  renderMonitorPage(blank);
+  refreshShared();
+  setInterval(refreshShared, 30000);
+} else {
+  window.addEventListener("hashchange", navigate);
+  navigate();
+  refresh();
+  setInterval(refresh, 4000);
+}

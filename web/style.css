@@ -137,6 +137,11 @@ h1 { font-size: clamp(28px, 2.8vw, 38px); font-weight: 750; line-height: 1.12; l
 .monitor-hours { display: flex; margin-top: 8px; }
 .monitor-hours .history-bar { flex: 1; max-width: 9px; height: 12px; }
 .monitor-panel { margin-bottom: 16px; }
+.monitor-insights { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; padding: 13px 16px; margin-bottom: 16px; font-size: 12px; }
+.monitor-insights span { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.shared-view .sidebar, .shared-view .monitor-page-toolbar { display: none; }
+.shared-view main { margin-left: 0; }
+.shared-view .workspace { max-width: 1150px; }
 .monitor-latency-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 18px 16px; }
 .monitor-latency-summary > div { padding: 8px 10px; background: #f2f7f3; border-radius: 7px; }
 .monitor-latency-summary strong, .monitor-latency-summary span { display: block; }

@@ -27,3 +27,9 @@ Save and redeploy. PeakNet sends from `monitor@peaknet.dk` after two consecutive
 Open the dashboard over HTTPS, request a code for the configured sign-in email and enter the eight-digit code. Codes expire after ten minutes and can only be used once. After signing in, open **Admin → Email alerts** to edit the recipient. The recipient is saved in SQLite and takes effect without redeploying. Leave that field empty to stop alert emails while keeping passwordless sign-in available.
 
 The **Admin** menu also imports and exports monitor settings as CSV, queues a check for all active monitors, and shows the latest check and email queue status.
+
+## Share a monitor with a client
+
+Sign in, open a monitor, and select **Share status → Create link**. Copy the `/s/…` link using your HTTPS dashboard hostname. It shows the selected monitor's name, status, latency, and outage history. The target address, private check messages, alert recipient, and admin actions are excluded. Anyone with the link can view it. Use **Revoke link** to disable it.
+
+If Cloudflare Access or another gateway covers the entire hostname, it will also require clients to sign in. To allow link-only viewing, configure the gateway to allow just `/s/*`, `/api/s/*` and their shared static assets (`/app.js`, `/style.css`, and `/network-header.webp`). Keep the rest of the app protected.

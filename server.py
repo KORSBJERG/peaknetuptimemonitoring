@@ -301,6 +301,10 @@ class MonitorStore:
                     name TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS monitor_shares (
+                    monitor_id INTEGER PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
+                    token TEXT NOT NULL UNIQUE
+                );
                 CREATE TABLE IF NOT EXISTS login_challenge (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     digest TEXT NOT NULL,
@@ -387,11 +391,19 @@ class MonitorStore:
             "incidents": incidents, "open_incidents": open_incidents,
         }
 
-    def monitor_details(self, monitor_id):
+    def monitor_details(self, monitor_id=None, public_token=None):
         now = int(time.time())
         with self.connect() as db:
             db.execute("BEGIN")
-            if not db.execute("SELECT 1 FROM monitors WHERE id = ?", (monitor_id,)).fetchone():
+            if public_token is not None:
+                shared = db.execute("SELECT monitor_id FROM monitor_shares WHERE token = ?", (public_token,)).fetchone()
+                if shared is None:
+                    return None
+                monitor_id = shared["monitor_id"]
+            monitor = db.execute("""
+                SELECT id, name, kind, interval, paused, status, checked_at FROM monitors WHERE id = ?
+            """, (monitor_id,)).fetchone()
+            if monitor is None:
                 return None
             windows = {
                 hours: dict(db.execute("""
@@ -402,8 +414,34 @@ class MonitorStore:
                     FROM checks
                     WHERE monitor_id = ? AND checked_at >= ? AND status IN ('up', 'down')
                 """, (monitor_id, now - hours * 3600)).fetchone())
-                for hours in (24, 168, 720)
+                for hours in (1, 24, 168, 720)
             }
+            for hours in (24, 168, 720):
+                start = now - hours * 3600
+                outage = db.execute("""
+                    SELECT COUNT(*) AS incident_count,
+                           COALESCE(SUM(MAX(0, MIN(COALESCE(resolved_at, :now), :now) - MAX(opened_at, :start))), 0)
+                               AS downtime_seconds
+                    FROM incidents WHERE monitor_id = :id AND opened_at <= :now
+                    AND (resolved_at IS NULL OR resolved_at > :start)
+                """, {"now": now, "start": start, "id": monitor_id}).fetchone()
+                windows[hours].update(dict(outage))
+            mtbf = db.execute("""
+                SELECT AVG(opened_at - previous) FROM (
+                    SELECT opened_at, LAG(opened_at) OVER (ORDER BY opened_at, id) AS previous
+                    FROM incidents WHERE monitor_id = ? AND opened_at >= ?
+                )
+            """, (monitor_id, now - 30 * DAY)).fetchone()[0]
+            status_since = None
+            if not monitor["paused"] and monitor["status"] == "down":
+                status_since = db.execute("""
+                    SELECT opened_at FROM incidents WHERE monitor_id = ? AND resolved_at IS NULL
+                """, (monitor_id,)).fetchone()
+            elif not monitor["paused"] and monitor["status"] == "up":
+                status_since = db.execute("""
+                    SELECT MIN(checked_at) FROM checks WHERE monitor_id = ? AND status = 'up'
+                    AND id > COALESCE((SELECT MAX(id) FROM checks WHERE monitor_id = ? AND status <> 'up'), 0)
+                """, (monitor_id, monitor_id)).fetchone()
             hourly = [dict(row) for row in db.execute("""
                 SELECT checked_at / 3600 * 3600 AS hour, COUNT(*) AS total,
                        SUM(status = 'up') AS up, COUNT(CASE WHEN status = 'up' THEN latency END) AS latency_count,
@@ -411,13 +449,27 @@ class MonitorStore:
                 FROM checks WHERE monitor_id = ? AND checked_at >= ? AND status IN ('up', 'down')
                 GROUP BY hour ORDER BY hour
             """, (monitor_id, now - 30 * DAY))]
+            minute = [dict(row) for row in db.execute("""
+                SELECT checked_at / 60 * 60 AS hour, COUNT(*) AS latency_count, AVG(latency) AS latency
+                FROM checks WHERE monitor_id = ? AND checked_at >= ? AND status = 'up' AND latency IS NOT NULL
+                GROUP BY 1 ORDER BY 1
+            """, (monitor_id, now - 3600))]
             incidents = [dict(row) for row in db.execute("""
                 SELECT opened_at, resolved_at, reason, 'peaknet' AS source FROM incidents WHERE monitor_id = ?
                 UNION ALL
                 SELECT opened_at, resolved_at, reason, 'uptimerobot' FROM uptimerobot_outages WHERE monitor_id = ?
                 ORDER BY opened_at DESC LIMIT 50
             """, (monitor_id, monitor_id))]
-        return {"windows": windows, "hourly": hourly, "incidents": incidents}
+        payload = {
+            "windows": windows, "hourly": hourly, "minute": minute, "incidents": incidents,
+            "mtbf_seconds": mtbf, "status_since": status_since[0] if status_since else None,
+        }
+        if public_token is not None:
+            payload["monitor"] = dict(monitor)
+            del payload["monitor"]["id"]
+            for incident in payload["incidents"]:
+                incident["reason"] = "Service outage"
+        return payload
 
     def record(self, monitor, status, latency, message):
         now = int(time.time())
@@ -503,6 +555,12 @@ class Scheduler:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        if re.match(r"^/(?:api/)?s/", self.path):
+            self.log_message("%s shared monitor %s %s", self.command, code, size)
+        else:
+            super().log_request(code, size)
+
     def host_allowed(self):
         try:
             parsed = urlsplit("//" + self.headers.get("Host", ""))
@@ -522,6 +580,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
         if cookie is not None:
             self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -610,6 +670,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_allowed():
             return
         path = urlsplit(self.path).path
+        share = re.fullmatch(r"/(api/)?s/([A-Za-z0-9_-]{32})", path)
+        if share:
+            if not share[1]:
+                self.send_content(200, STATIC["/"][1], (ROOT / "web" / "index.html").read_bytes())
+                return
+            try:
+                details = self.server.store.monitor_details(public_token=share[2])
+                if details is None:
+                    self.send_json(404, {"error": "This status link is unavailable."})
+                else:
+                    self.send_json(200, details)
+            except sqlite3.Error:
+                self.send_json(503, {"error": "Could not load the status page."})
+            return
         if path == "/healthz":
             self.send_json(200, {"ok": True})
             return
@@ -618,6 +692,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/") and self.server.login_email and not self.signed_in():
             self.send_json(401, {"error": "Sign in to PeakNet first."})
+            return
+        share_settings = re.fullmatch(r"/api/monitors/(\d{1,18})/share", path)
+        if share_settings:
+            if not self.signed_in():
+                self.send_json(403, {"error": "Sign in to manage status links."})
+                return
+            with self.server.store.connect() as db:
+                row = db.execute("SELECT token FROM monitor_shares WHERE monitor_id = ?", (int(share_settings[1]),)).fetchone()
+            self.send_json(200, {"path": f"/s/{row['token']}" if row else None})
             return
         if path == "/api/settings/email":
             if not self.signed_in():
@@ -656,6 +739,9 @@ class Handler(BaseHTTPRequestHandler):
                 if details is None:
                     self.send_json(404, {"error": "Monitor not found."})
                 else:
+                    if self.server.alerts and self.signed_in():
+                        with self.server.store.connect() as db:
+                            details["notification_email"] = alert_recipient(db, self.server.alerts.recipient)
                     self.send_json(200, details)
             except sqlite3.Error:
                 self.send_json(503, {"error": "Monitoring storage is unavailable."})
@@ -704,11 +790,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(401, {"error": "Sign in to PeakNet first."})
             return
         match = re.fullmatch(r"/api/monitors/(\d{1,18})(/check)?", path)
+        share_settings = re.fullmatch(r"/api/monitors/(\d{1,18})/share", path)
         now = int(time.time())
         try:
             with self.server.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if self.command == "POST" and path == "/api/admin/check-all":
+                if share_settings and self.command in ("POST", "DELETE"):
+                    if not authenticated:
+                        self.send_json(403, {"error": "Sign in to manage status links."})
+                        return
+                    key = int(share_settings[1])
+                    if not db.execute("SELECT 1 FROM monitors WHERE id = ?", (key,)).fetchone():
+                        outcome = 404, {"error": "Monitor not found."}
+                    elif self.command == "DELETE":
+                        db.execute("DELETE FROM monitor_shares WHERE monitor_id = ?", (key,))
+                        outcome = 200, {"path": None}
+                    else:
+                        db.execute("INSERT OR IGNORE INTO monitor_shares VALUES (?, ?)", (key, secrets.token_urlsafe(24)))
+                        token = db.execute("SELECT token FROM monitor_shares WHERE monitor_id = ?", (key,)).fetchone()[0]
+                        outcome = 200, {"path": f"/s/{token}"}
+                elif self.command == "POST" and path == "/api/admin/check-all":
                     if not authenticated:
                         self.send_json(403, {"error": "Sign in to use administration tools."})
                         return
