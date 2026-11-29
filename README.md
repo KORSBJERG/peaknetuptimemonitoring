@@ -5,15 +5,17 @@ PeakNet is a self-hosted uptime dashboard for websites, APIs, and network device
 ## Run with Docker Compose
 
 ```sh
-docker compose up -d --build
+PEAKNET_BUILD_REVISION=$(git rev-parse HEAD) docker compose up -d --build
 ```
 
 Open `http://localhost:8000` and select **Add monitor**. Both HTTP(S) and ICMP Ping are enabled in the supplied Compose configuration. Docker stores your data in the `peaknet-data` volume. Use `docker compose logs -f peaknet` to view server logs and `docker compose down` to stop the application while keeping the data.
 
+The dashboard header and `/healthz` report the short Git commit when the build revision is supplied. Set `PEAKNET_BUILD_REVISION` to the commit SHA when building from a source archive.
+
 ### Run inside Codex Cloud
 
 ```sh
-PEAKNET_PORT=8090 docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
+PEAKNET_BUILD_REVISION=$(git rev-parse HEAD) PEAKNET_PORT=8090 docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
 ```
 
 This binds to port 8090 on the cloud machine's loopback interface and uses its trusted CA bundle for HTTPS checks. The cloud environment's network policy still determines which targets are reachable.
@@ -23,7 +25,7 @@ This binds to port 8090 on the cloud machine's loopback interface and uses its t
 Use Python 3.12 or later. No third-party Python packages are needed.
 
 ```sh
-python3 server.py
+PEAKNET_BUILD_REVISION=$(git rev-parse HEAD) python3 server.py
 ```
 
 This listens on `127.0.0.1:8000` and creates `data/peaknet.sqlite`. Use `--port` or `--database` to change those defaults. For Ping, allow the service's group ID in Linux's `net.ipv4.ping_group_range` or make a working Linux `iputils` ping binary available to the service. A missing ICMP permission appears as **Check error** in the dashboard. Use Compose to grant ICMP echo access to the application's container group.

@@ -3,6 +3,7 @@ services:
     build: .
     command: ["--allowed-host", "${PEAKNET_ALLOWED_HOST:-localhost}"]
     environment:
+      PEAKNET_BUILD_REVISION: "${SOURCE_COMMIT:-}"
       SMTP2GO_API_KEY: "${SMTP2GO_API_KEY:-}"
       PEAKNET_ALERT_EMAIL: "${PEAKNET_ALERT_EMAIL:-}"
       PEAKNET_LOGIN_EMAIL: "${PEAKNET_LOGIN_EMAIL:-}"

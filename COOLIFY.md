@@ -12,7 +12,7 @@ To include imported incident and response-time history, upload the private SQLit
 
 ## Verify the deployment
 
-Confirm the dashboard shows **Engine online** and the expected monitor count. Run a check against one HTTP endpoint and a known-good ICMP target reachable from the Coolify host. Once those checks work, move the production hostname from its Worker binding to the protected Coolify endpoint and update `PEAKNET_ALLOWED_HOST`.
+Confirm the dashboard shows **Engine online** and the expected monitor count. Compare the **Version** in the dashboard header or the `version` field in `/healthz` with the commit in Coolify's deployment log. The Compose service reads this value from Coolify's `SOURCE_COMMIT`. Run a check against one HTTP endpoint and a known-good ICMP target reachable from the Coolify host. Once those checks work, move the production hostname from its Worker binding to the protected Coolify endpoint and update `PEAKNET_ALLOWED_HOST`.
 
 ## Enable outage and recovery emails
 

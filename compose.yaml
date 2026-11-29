@@ -1,6 +1,9 @@
 services:
   peaknet:
-    build: .
+    build:
+      context: .
+      args:
+        PEAKNET_BUILD_REVISION: "${PEAKNET_BUILD_REVISION:-}"
     ports:
       - "127.0.0.1:${PEAKNET_PORT:-8000}:8000"
     volumes:

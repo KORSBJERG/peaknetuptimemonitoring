@@ -59,6 +59,8 @@ main { margin-left: 226px; }
 .breadcrumbs { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
 .breadcrumbs svg { width: 13px; height: 13px; color: #82948b; }
 .breadcrumbs strong { color: var(--ink); font-weight: 650; }
+.topbar-status { display: flex; align-items: center; justify-content: flex-end; gap: 2px 10px; flex-wrap: wrap; }
+.app-version { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .engine { display: flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid #d8e8de; border-radius: 20px; background: #f2f8f4; color: #476157; font-size: 11px; font-weight: 650; white-space: nowrap; }
 .engine > span:first-child { width: 7px; height: 7px; border-radius: 50%; background: var(--pending); }
 .engine.online > span:first-child { background: var(--up); box-shadow: 0 0 0 3px #d8efe3; }

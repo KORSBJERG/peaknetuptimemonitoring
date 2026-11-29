@@ -815,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(503, {"error": "Could not load the status page."})
             return
         if path == "/healthz":
-            self.send_json(200, {"ok": True})
+            self.send_json(200, {"ok": True, "version": self.server.version})
             return
         if path == "/api/auth":
             self.send_json(200, {"required": bool(self.server.login_email), "signed_in": self.signed_in()})
@@ -861,6 +861,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 dashboard = self.server.store.dashboard()
                 dashboard["signed_in"] = bool(self.server.login_email)
+                dashboard["version"] = self.server.version
                 self.send_json(200, dashboard)
             except sqlite3.Error:
                 self.send_json(503, {"error": "Monitoring storage is unavailable."})
@@ -1073,9 +1074,11 @@ def main():
     parser.add_argument("--allowed-host", action="append", default=[], help="Additional dashboard hostname")
     args = parser.parse_args()
     alerts = EmailAlerts.from_environment()
+    revision = os.environ.get("PEAKNET_BUILD_REVISION", "").strip().lower()
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.allowed_hosts = {"localhost", "127.0.0.1", *map(str.lower, args.allowed_host)}
         server.login_email = os.environ.get("PEAKNET_LOGIN_EMAIL", "").strip()
+        server.version = revision[:12] if re.fullmatch(r"[0-9a-f]{7,64}", revision) else None
         server.alerts = alerts
         server.store = MonitorStore(args.database, alerts=alerts)
         scheduler = Scheduler(server.store)

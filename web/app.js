@@ -530,6 +530,9 @@ async function refresh() {
     if ($("#login-dialog").open) $("#login-dialog").close();
     $("#engine").className = "engine online";
     $("#engine-label").textContent = "Engine online";
+    const version = $("#app-version");
+    version.textContent = current.version ? `Version ${current.version}` : "Version unavailable";
+    version.hidden = false;
     $("#page-error").hidden = true;
     render();
     if (view === "profile") loadMonitorPage();
@@ -1127,7 +1130,7 @@ if (publicToken) {
   $("#breadcrumb").textContent = "Shared status";
   $("#page-title").textContent = "Monitor status";
   $("#page-subtitle").textContent = "";
-  $("#engine").hidden = true;
+  $("#topbar-status").hidden = true;
   $("#overview").hidden = true;
   $("#inventory").hidden = true;
   $("#workspace-actions").hidden = true;
