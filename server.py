@@ -47,6 +47,18 @@ STATIC = {
 }
 
 
+def deployed_version():
+    for name in ("PEAKNET_BUILD_REVISION", "SOURCE_COMMIT"):
+        revision = os.environ.get(name, "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{7,64}", revision):
+            return revision[:12]
+
+    digest = hashlib.sha256()
+    for path in [Path(__file__), *(ROOT / "web" / name for name, _ in STATIC.values())]:
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return f"build-{digest.hexdigest()[:12]}"
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -1074,11 +1086,10 @@ def main():
     parser.add_argument("--allowed-host", action="append", default=[], help="Additional dashboard hostname")
     args = parser.parse_args()
     alerts = EmailAlerts.from_environment()
-    revision = os.environ.get("PEAKNET_BUILD_REVISION", "").strip().lower()
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.allowed_hosts = {"localhost", "127.0.0.1", *map(str.lower, args.allowed_host)}
         server.login_email = os.environ.get("PEAKNET_LOGIN_EMAIL", "").strip()
-        server.version = revision[:12] if re.fullmatch(r"[0-9a-f]{7,64}", revision) else None
+        server.version = deployed_version()
         server.alerts = alerts
         server.store = MonitorStore(args.database, alerts=alerts)
         scheduler = Scheduler(server.store)

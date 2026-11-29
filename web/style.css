@@ -307,3 +307,7 @@ legend { margin-bottom: 6px; }
   .panel-header { padding-inline: 12px; }
   .filters { padding-inline: 10px; }
 }
+@media (max-width: 360px) {
+  .topbar { height: auto; min-height: 44px; flex-wrap: wrap; gap: 4px 12px; padding-block: 6px; }
+  .topbar-status { margin-left: auto; }
+}

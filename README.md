@@ -10,7 +10,7 @@ PEAKNET_BUILD_REVISION=$(git rev-parse HEAD) docker compose up -d --build
 
 Open `http://localhost:8000` and select **Add monitor**. Both HTTP(S) and ICMP Ping are enabled in the supplied Compose configuration. Docker stores your data in the `peaknet-data` volume. Use `docker compose logs -f peaknet` to view server logs and `docker compose down` to stop the application while keeping the data.
 
-The dashboard header and `/healthz` report the short Git commit when the build revision is supplied. Set `PEAKNET_BUILD_REVISION` to the commit SHA when building from a source archive.
+The dashboard header and `/healthz` report the short Git commit when the build revision is supplied. Otherwise they report a `build-` identifier calculated from the server code and dashboard assets. Set `PEAKNET_BUILD_REVISION` to the commit SHA when building from a source archive.
 
 ### Run inside Codex Cloud
 
