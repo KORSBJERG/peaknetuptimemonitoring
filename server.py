@@ -394,11 +394,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json(404, {"error": "Page not found."})
 
-    def body(self):
+    def body(self, max_bytes=8192):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Send a JSON request.")
         length = int(self.headers.get("Content-Length", "0"))
-        if not 0 < length <= 8192:
+        if not 0 < length <= max_bytes:
             raise ValueError("Invalid request size.")
         data = json.loads(self.rfile.read(length))
         if not isinstance(data, dict):
@@ -433,6 +433,33 @@ class Handler(BaseHTTPRequestHandler):
                         INSERT INTO monitors(name, kind, target, interval, next_check_at) VALUES (?, ?, ?, ?, ?)
                     """, (*values, now))
                     outcome = 201, {"id": result.lastrowid}
+                elif self.command == "POST" and path == "/api/monitors/import":
+                    rows = self.body(1024 * 1024).get("monitors")
+                    if not isinstance(rows, list) or not 1 <= len(rows) <= 250:
+                        raise ValueError("Import between 1 and 250 monitors at a time.")
+                    existing = {
+                        tuple(row) for row in db.execute("SELECT name, kind, target FROM monitors")
+                    }
+                    total = db.execute("SELECT COUNT(*) FROM monitors").fetchone()[0]
+                    created = 0
+                    for index, row in enumerate(rows, 2):
+                        try:
+                            if not isinstance(row, dict) or type(row.get("paused")) is not bool:
+                                raise ValueError("Invalid monitor or pause state.")
+                            values = validate_monitor(row)
+                        except ValueError as error:
+                            raise ValueError(f"CSV record {index}: {error}") from None
+                        if values[:3] in existing:
+                            continue
+                        if total + created >= 250:
+                            raise ValueError("This instance supports up to 250 monitors.")
+                        db.execute("""
+                            INSERT INTO monitors(name, kind, target, interval, paused, next_check_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                        """, (*values, row["paused"], now))
+                        existing.add(values[:3])
+                        created += 1
+                    outcome = 201, {"created": created, "skipped": len(rows) - created}
                 elif match:
                     key = int(match[1])
                     monitor = db.execute("SELECT * FROM monitors WHERE id = ?", (key,)).fetchone()

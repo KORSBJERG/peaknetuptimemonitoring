@@ -88,8 +88,20 @@ function sampleData() {
 }
 
 const sample = sampleData();
-const inSample = () => live !== null && live.monitors.length === 0 && showSample;
-const data = () => inSample() ? sample : (live ?? blank);
+const csvStorage = "peaknet-csv-monitors";
+let localMonitors = [];
+try {
+  localMonitors = parseMonitorCsv(localStorage.getItem(csvStorage) ?? "");
+} catch {
+  // The browser may have no saved CSV or may restrict local storage.
+}
+const inSample = () => live !== null && live.monitors.length === 0 && showSample && !localMonitors.length;
+const data = () => inSample() ? sample : (live ?? {
+  ...blank,
+  monitors: localMonitors.map((monitor, index) => ({
+    ...monitor, id: -(index + 1), status: "pending", history: [], csv: true,
+  })),
+});
 const statusOf = (monitor) => monitor.paused ? "paused" : monitor.status;
 const asTime = (stamp) => new Date(stamp * 1000);
 const timestamp = (stamp) => stamp ? asTime(stamp).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : "Never";
@@ -372,6 +384,9 @@ async function refresh() {
     $("#engine").className = "engine offline";
     $("#engine-label").textContent = "Engine offline";
     $("#page-error").hidden = false;
+    $("#page-error").textContent = localMonitors.length
+      ? "Showing CSV monitors saved in this browser. Live checks require the monitoring engine."
+      : "Could not reach the monitoring engine. Reconnecting automatically.";
   }
 }
 
@@ -437,7 +452,8 @@ function renderDetail(monitor) {
       <ul class="detail-history">${monitor.imported_latency.map((check) =>
         `<li><i class="dot"></i><span>${escape(timestamp(check.checked_at))}</span><span>${latencyLabel(check.latency)}</span></li>`
       ).join("")}</ul>` : ""}
-    ${monitor.id < 0 ? '<p class="detail-message">Sample monitor. Add your own monitor to run live checks.</p>' : ""}
+    ${monitor.csv ? '<p class="detail-message">Imported CSV monitor. The monitoring engine is offline.</p>'
+      : monitor.id < 0 ? '<p class="detail-message">Sample monitor. Add your own monitor to run live checks.</p>' : ""}
   `);
   html($("#detail-actions"), monitor.id < 0
     ? '<button type="button" class="button secondary" data-close>Close</button>'
@@ -546,6 +562,92 @@ document.addEventListener("click", (event) => {
   if (detail) openDetail(Number(detail.dataset.detail));
 });
 $("#add-monitor").addEventListener("click", () => openForm());
+
+function parseMonitorCsv(text) {
+  const records = [];
+  let record = [];
+  let field = "";
+  let quoted = false;
+  let closed = false;
+  const input = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n") + "\n";
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    if (quoted) {
+      if (char !== '"') field += char;
+      else if (input[index + 1] === '"') {
+        field += '"';
+        index++;
+      } else {
+        quoted = false;
+        closed = true;
+      }
+    } else if (char === "," || char === "\n") {
+      record.push(field);
+      field = "";
+      closed = false;
+      if (char === "\n") {
+        if (record.some((value) => value.trim())) records.push(record);
+        record = [];
+      }
+    } else if (closed) throw new Error("Unexpected text after a quoted CSV field.");
+    else if (char === '"') {
+      if (field) throw new Error("Unexpected quote in a CSV field.");
+      quoted = true;
+    } else field += char;
+  }
+  if (quoted) throw new Error("A quoted CSV field is missing its closing quote.");
+  const columns = records.shift()?.map((column) => column.trim().toLowerCase());
+  const keys = ["name", "type", "target", "interval_seconds", "paused"];
+  if (!columns || keys.some((key) => !columns.includes(key)) || new Set(columns).size !== columns.length) {
+    throw new Error("CSV headers must include name, type, target, interval_seconds, and paused.");
+  }
+  if (!records.length || records.length > 250) throw new Error("Choose a CSV with 1–250 monitors.");
+  return records.map((row, index) => {
+    const [name, kind, target, seconds, flag] = keys.map((key) => row[columns.indexOf(key)]?.trim() ?? "");
+    const interval = Number(seconds);
+    const type = kind.toLowerCase();
+    const paused = flag.toLowerCase();
+    if (row.length !== columns.length || !name || name.length > 80 || !target || target.length > 2048
+        || !["http", "ping"].includes(type) || !/^\d+$/.test(seconds) || interval < 15 || interval > 86400
+        || !["true", "false"].includes(paused)) {
+      throw new Error(`CSV record ${index + 2} has invalid monitor settings.`);
+    }
+    return {name, kind: type, target, interval, paused: paused === "true"};
+  });
+}
+
+$("#import-csv").addEventListener("click", () => $("#csv-file").click());
+$("#csv-file").addEventListener("change", async (event) => {
+  const input = event.target;
+  const file = input.files[0];
+  if (!file) return;
+  $("#import-csv").disabled = true;
+  try {
+    if (file.size > 512 * 1024) throw new Error("Choose a CSV file smaller than 512 KB.");
+    const text = await file.text();
+    const monitors = parseMonitorCsv(text);
+    if (live) {
+      const {created, skipped} = await api("monitors/import", "POST", {monitors});
+      await refresh();
+      notify(`Imported ${created} monitors. Skipped ${skipped} duplicates.`);
+    } else {
+      localStorage.setItem(csvStorage, text);
+      localMonitors = monitors;
+      $("#page-error").textContent = "Showing CSV monitors saved in this browser. Live checks require the monitoring engine.";
+      $("#page-error").hidden = false;
+      notify(`Loaded ${monitors.length} monitors in this browser.`);
+    }
+    $("#search").value = "";
+    $('[data-filter="all"]').click();
+    location.hash = "monitors";
+    render();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    input.value = "";
+    $("#import-csv").disabled = false;
+  }
+});
 $("#search").addEventListener("input", () => renderMonitors(data().monitors));
 $("#demo-toggle").addEventListener("click", () => {
   showSample = !showSample;

@@ -37,7 +37,11 @@
           <h1 id="page-title">Overview</h1>
           <p id="page-subtitle">See how your websites and network endpoints are performing.</p>
         </div>
-        <button type="button" class="button primary" id="add-monitor"><span data-icon="plus"></span>Add monitor</button>
+        <div class="page-actions">
+          <button type="button" class="button secondary" id="import-csv">Import CSV</button>
+          <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
+          <button type="button" class="button primary" id="add-monitor"><span data-icon="plus"></span>Add monitor</button>
+        </div>
       </header>
       <div id="page-error" class="page-error" role="alert" hidden>Could not reach the monitoring engine. Reconnecting automatically.</div>
       <div id="overview">

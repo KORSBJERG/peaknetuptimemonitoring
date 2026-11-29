@@ -57,6 +57,7 @@ main { margin-left: 226px; }
 .engine.offline > span:first-child { background: var(--down); }
 .workspace { width: 100%; max-width: 1600px; margin: auto; padding: 30px 34px 45px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 24px; }
+.page-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 h1 { font-size: clamp(28px, 2.8vw, 38px); font-weight: 750; line-height: 1.12; letter-spacing: -.055em; }
 .page-header p { margin-top: 7px; color: var(--muted); }
 .button { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid transparent; border-radius: 8px; padding: 8px 13px; font-weight: 650; white-space: nowrap; }

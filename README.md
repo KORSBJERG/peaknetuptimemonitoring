@@ -28,6 +28,18 @@ python3 server.py
 
 This listens on `127.0.0.1:8000` and creates `data/peaknet.sqlite`. Use `--port` or `--database` to change those defaults. For Ping, allow the service's group ID in Linux's `net.ipv4.ping_group_range` or make a working Linux `iputils` ping binary available to the service. A missing ICMP permission appears as **Check error** in the dashboard. Use Compose to grant ICMP echo access to the application's container group.
 
+## Import monitors from CSV
+
+Select **Import CSV** in the dashboard and choose a UTF-8, comma-separated file with these columns:
+
+```csv
+name,type,target,interval_seconds,paused
+Customer portal,http,https://portal.example.com,60,false
+Office router,ping,router.example.net,300,true
+```
+
+With the monitoring engine online, the import saves monitors in SQLite and skips matching names, types, and targets. On a static deployment, the imported list is saved in the current browser for viewing. Live checks require the engine. The CSV format imports monitor settings. Use the SQLite snapshot to carry over old incidents and latency history.
+
 ## Import from UptimeRobot
 
 Use an account-wide read-only API key. The importer prompts for it without echoing it and sends it only to UptimeRobot over HTTPS.
