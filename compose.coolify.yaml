@@ -5,6 +5,7 @@ services:
     environment:
       SMTP2GO_API_KEY: "${SMTP2GO_API_KEY:-}"
       PEAKNET_ALERT_EMAIL: "${PEAKNET_ALERT_EMAIL:-}"
+      PEAKNET_LOGIN_EMAIL: "${PEAKNET_LOGIN_EMAIL:-}"
     expose:
       - "8000"
     volumes:
@@ -17,7 +18,7 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/dashboard', timeout=4).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=4).close()"]
       interval: 30s
       timeout: 5s
       retries: 3

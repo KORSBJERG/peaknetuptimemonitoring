@@ -40,6 +40,8 @@ h1, h2, p { margin: 0; }
 .sidebar nav a[aria-current="page"] svg { color: #88e5b6; }
 .nav-count { margin-left: auto; padding: 0 6px; border-radius: 6px; background: #52352f; color: #ffd1c8; font-size: 11px; }
 .sidebar-bottom { margin-top: auto; }
+.account-actions { display: grid; gap: 6px; margin-bottom: 8px; }
+#login-dialog .form-field { margin-bottom: 12px; }
 .demo-toggle { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; padding: 11px 9px; border: 1px solid #365246; border-radius: 9px; background: #1b352b; color: #d7efe1; }
 .demo-toggle:hover { background: #294b3d; }
 .demo-toggle strong { font-size: 12px; line-height: 1.3; }

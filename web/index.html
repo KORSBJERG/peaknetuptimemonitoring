@@ -21,6 +21,10 @@
       <a href="#incidents" data-view="incidents"><span data-icon="alert"></span>Incidents<span class="nav-count" id="nav-count" hidden></span></a>
     </nav>
     <div class="sidebar-bottom">
+      <div class="account-actions" id="account-actions" hidden>
+        <button type="button" class="demo-toggle" id="email-settings">Email alerts</button>
+        <button type="button" class="demo-toggle" id="sign-out">Sign out</button>
+      </div>
       <button type="button" id="demo-toggle" class="demo-toggle" hidden>
         <span data-icon="flask"></span><span><strong>Sample data</strong><small id="demo-action">Switch to live workspace</small></span><span data-icon="chevron"></span>
       </button>
@@ -138,6 +142,31 @@
       </section>
     </div>
   </main>
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <header class="dialog-header"><div><h2 id="login-title">Sign in to PeakNet</h2><p>Use a one-time code sent to your email.</p></div></header>
+    <div class="dialog-content">
+      <form id="login-request">
+        <label class="form-field">Email address<input type="email" name="email" autocomplete="email" required></label>
+        <button class="button primary" type="submit">Send code</button>
+      </form>
+      <form id="login-verify" hidden>
+        <label class="form-field">Eight-digit code<input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" required></label>
+        <button class="button primary" type="submit">Sign in</button>
+        <button class="button secondary" type="button" id="login-restart">Back</button>
+      </form>
+      <p id="login-message" class="detail-message" role="status"></p>
+    </div>
+  </dialog>
+  <dialog id="email-dialog" aria-labelledby="email-title">
+    <form id="email-form">
+      <header class="dialog-header"><div><h2 id="email-title">Email alerts</h2><p>Outage and recovery emails are sent from monitor@peaknet.dk.</p></div></header>
+      <div class="dialog-content">
+        <label class="form-field">Recipient email<input type="email" name="recipient" autocomplete="email" maxlength="254"><small>Leave blank to turn off alert emails. Sign-in codes are unaffected.</small></label>
+        <p id="email-message" class="detail-message" role="status"></p>
+      </div>
+      <footer class="dialog-footer"><button type="button" class="button secondary" data-close>Cancel</button><button class="button primary" type="submit">Save recipient</button></footer>
+    </form>
+  </dialog>
   <dialog id="monitor-dialog" aria-labelledby="monitor-dialog-title">
     <form id="monitor-form">
       <header class="dialog-header"><div><h2 id="monitor-dialog-title">Add monitor</h2><p id="monitor-dialog-subtitle">Choose what PeakNet should check.</p></div><button type="button" class="icon-button" data-close aria-label="Close" data-icon="close"></button></header>

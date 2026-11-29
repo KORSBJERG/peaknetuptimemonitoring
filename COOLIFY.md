@@ -19,6 +19,9 @@ Confirm the dashboard shows **Engine online** and the expected monitor count. Ru
 In SMTP2GO, verify the sender domain `peaknet.dk` or the sender address `monitor@peaknet.dk`. Create a dedicated API key with access to the **Email Send** endpoint. In the PeakNet application in Coolify, add these **Production** variables under **Environment Variables** and enable **Runtime**:
 
 - `SMTP2GO_API_KEY` holds the API key. Keep it private, disable **Buildtime** if shown, and leave environment values hidden in logs.
-- `PEAKNET_ALERT_EMAIL` holds one recipient email address.
+- `PEAKNET_LOGIN_EMAIL` holds the one email address allowed to sign in. Set it to an inbox you control. The first sign-in uses a one-time code sent by SMTP2GO.
+- `PEAKNET_ALERT_EMAIL` is an optional default recipient for older deployments. An address saved in PeakNet takes precedence.
 
 Save and redeploy. PeakNet sends from `monitor@peaknet.dk` after two consecutive failures that open an incident, and sends a recovery email on the first successful check that closes it. The existing SQLite database keeps queued alerts across restarts. Failed deliveries are retried once a minute, up to five attempts. To verify delivery, use a test monitor you control and watch SMTP2GO's Activity report.
+
+Open the dashboard over HTTPS, request a code for the configured sign-in email and enter the eight-digit code. Codes expire after ten minutes and can only be used once. After signing in, select **Email alerts** in the sidebar to edit the recipient. The recipient is saved in SQLite and takes effect without redeploying. Leave that field empty to stop alert emails while keeping passwordless sign-in available.

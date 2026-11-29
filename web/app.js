@@ -468,7 +468,7 @@ async function api(path, method = "GET", body) {
   }
   const response = await fetch(`/api/${path}`, options);
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? "Request failed.");
+  if (!response.ok) throw Object.assign(new Error(result.error ?? "Request failed."), {status: response.status});
   return result;
 }
 
@@ -478,6 +478,8 @@ async function refresh() {
     const current = await api("dashboard");
     if (request !== refreshId) return;
     live = current;
+    $("#account-actions").hidden = !current.signed_in;
+    if ($("#login-dialog").open) $("#login-dialog").close();
     $("#engine").className = "engine online";
     $("#engine-label").textContent = "Engine online";
     $("#page-error").hidden = true;
@@ -485,6 +487,23 @@ async function refresh() {
     if (view === "profile") loadMonitorPage();
   } catch (error) {
     if (request !== refreshId) return;
+    if (error.status === 401) {
+      live = null;
+      profile = null;
+      profileRequest++;
+      render();
+      $("#account-actions").hidden = true;
+      for (const dialog of $$("dialog[open]")) {
+        if (dialog.id !== "login-dialog") dialog.close();
+      }
+      if (!$("#login-dialog").open) {
+        $("#login-request").reset();
+        $("#login-verify").reset();
+        $("#login-restart").click();
+        $("#login-dialog").showModal();
+      }
+      return;
+    }
     $("#engine").className = "engine offline";
     $("#engine-label").textContent = "Engine offline";
     $("#page-error").hidden = false;
@@ -668,6 +687,66 @@ document.addEventListener("click", (event) => {
 });
 
 $("#manage-monitor").addEventListener("click", () => openDetail(profileId));
+
+$("#login-dialog").addEventListener("cancel", (event) => event.preventDefault());
+$("#login-restart").addEventListener("click", () => {
+  $("#login-request").hidden = false;
+  $("#login-verify").hidden = true;
+  $("#login-message").textContent = "";
+  $("#login-request").elements.email.focus();
+});
+for (const [id, endpoint, field] of [
+  ["login-request", "auth/request", "email"], ["login-verify", "auth/verify", "code"],
+]) {
+  $(`#${id}`).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    $("#login-message").textContent = "";
+    try {
+      await api(endpoint, "POST", {[field]: form.elements[field].value.trim()});
+      if (field === "email") {
+        form.hidden = true;
+        $("#login-verify").hidden = false;
+        $("#login-verify").elements.code.focus();
+        $("#login-message").textContent = "If this address is allowed, check your inbox for the code.";
+      } else await refresh();
+    } catch (error) {
+      $("#login-message").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+$("#sign-out").addEventListener("click", async () => {
+  try {
+    await api("auth/logout", "POST");
+    await refresh();
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+$("#email-settings").addEventListener("click", async () => {
+  try {
+    const settings = await api("settings/email");
+    $("#email-form").elements.recipient.value = settings.recipient;
+    $("#email-message").textContent = settings.configured ? "" : "SMTP2GO credentials are missing.";
+    if (!$("#email-dialog").open) $("#email-dialog").showModal();
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+$("#email-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("settings/email", "POST", {recipient: event.currentTarget.elements.recipient.value.trim()});
+    $("#email-dialog").close();
+    notify("Email settings saved.");
+  } catch (error) {
+    $("#email-message").textContent = error.message;
+  }
+});
 $("#add-monitor").addEventListener("click", () => openForm());
 
 function parseMonitorCsv(text) {

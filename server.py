@@ -1,9 +1,12 @@
 import argparse
 import contextlib
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -16,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from http.client import HTTPException
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -26,6 +30,8 @@ ROOT = Path(__file__).resolve().parent
 DAY = 86400
 TIMEOUT = 5
 WORKERS = 8
+SESSION_COOKIE = "__Host-peaknet"
+SESSION_AGE = 12 * 3600
 EMAIL_SENDER = "monitor@peaknet.dk"
 EMAIL_SEND_URL = "https://api.smtp2go.com/v3/email/send"
 STATIC = {
@@ -49,20 +55,11 @@ class EmailAlerts:
     def from_environment(cls):
         key = os.environ.get("SMTP2GO_API_KEY", "").strip()
         recipient = os.environ.get("PEAKNET_ALERT_EMAIL", "").strip()
-        if not key and not recipient:
-            return None
-        try:
-            address = Address(addr_spec=recipient)
-            if not key or not address.domain or address.addr_spec != recipient:
-                raise ValueError
-        except (ValueError, HeaderParseError):
-            print("Email alerts disabled: set SMTP2GO_API_KEY and one valid PEAKNET_ALERT_EMAIL.", flush=True)
-            return None
-        return cls(key, recipient)
+        return cls(key, recipient if valid_email(recipient) else "") if key else None
 
-    def send(self, subject, body):
+    def send(self, subject, body, recipient):
         request = Request(EMAIL_SEND_URL, json.dumps({
-            "sender": EMAIL_SENDER, "to": [self.recipient], "subject": subject, "text_body": body,
+            "sender": EMAIL_SENDER, "to": [recipient], "subject": subject, "text_body": body,
         }).encode(), {"Content-Type": "application/json", "X-Smtp2go-Api-Key": self.key})
         try:
             with build_opener(NoRedirect()).open(request, timeout=10) as response:
@@ -75,6 +72,7 @@ class EmailAlerts:
         while not stop.is_set():
             try:
                 with store.connect() as db:
+                    recipient = alert_recipient(db, self.recipient)
                     now = int(time.time())
                     alert = db.execute("""
                         UPDATE email_outbox SET attempts = attempts + 1, next_attempt = ?
@@ -82,7 +80,7 @@ class EmailAlerts:
                           AND next_attempt <= ? RETURNING id, subject, body, attempts
                     """, (now + 60, now)).fetchone()
                 if alert is not None:
-                    sent = self.send(alert["subject"], alert["body"])
+                    sent = not recipient or self.send(alert["subject"], alert["body"], recipient)
                     if sent or alert["attempts"] >= 5:
                         with store.connect() as db:
                             db.execute("DELETE FROM email_outbox WHERE id = ?", (alert["id"],))
@@ -94,6 +92,25 @@ class EmailAlerts:
             except sqlite3.Error:
                 print("Could not process the email alert queue.", flush=True)
             stop.wait(2)
+
+
+def valid_email(value):
+    if not isinstance(value, str) or len(value) > 254 or not value.isascii():
+        return False
+    try:
+        address = Address(addr_spec=value)
+        return bool(address.domain) and address.addr_spec == value
+    except (ValueError, HeaderParseError):
+        return False
+
+
+def alert_recipient(db, default):
+    setting = db.execute("SELECT value FROM app_settings WHERE name = 'alert_email'").fetchone()
+    return setting["value"] if setting is not None else default
+
+
+def token_digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def validate_monitor(data):
@@ -232,9 +249,9 @@ def windows_ping(target):
 
 
 class MonitorStore:
-    def __init__(self, path, email_enabled=False):
+    def __init__(self, path, alerts=None):
         self.path = path
-        self.email_enabled = email_enabled
+        self.alerts = alerts
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode = WAL")
@@ -278,6 +295,22 @@ class MonitorStore:
                     body TEXT NOT NULL,
                     next_attempt INTEGER NOT NULL DEFAULT 0,
                     attempts INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    name TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS login_challenge (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    digest TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    requested_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS login_sessions (
+                    digest TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS uptimerobot_monitors (
                     source_id TEXT PRIMARY KEY,
@@ -415,7 +448,7 @@ class MonitorStore:
                 changed = db.execute("""
                     UPDATE incidents SET resolved_at = ? WHERE monitor_id = ? AND resolved_at IS NULL
                 """, (now, monitor["id"]))
-            if self.email_enabled and changed is not None and changed.rowcount:
+            if self.alerts and changed is not None and changed.rowcount and alert_recipient(db, self.alerts.recipient):
                 name = db.execute("SELECT name FROM monitors WHERE id = ?", (monitor["id"],)).fetchone()["name"]
                 state = "DOWN" if status == "down" else "RECOVERED"
                 subject = f"PeakNet {state}: {' '.join(name.split())}"
@@ -482,27 +515,123 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "Unrecognized request host."})
         return allowed
 
-    def send_content(self, status, content, body):
+    def send_content(self, status, content, body, cookie=None):
         self.send_response(status)
         self.send_header("Content-Type", content)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, status, data):
-        self.send_content(status, "application/json", json.dumps(data).encode())
+    def send_json(self, status, data, cookie=None):
+        self.send_content(status, "application/json", json.dumps(data).encode(), cookie)
+
+    def session_token(self):
+        try:
+            value = SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+        except CookieError:
+            return None
+        return value.value if value and re.fullmatch(r"[A-Za-z0-9_-]{43}", value.value) else None
+
+    def signed_in(self):
+        token = self.session_token()
+        if not token or not self.server.login_email:
+            return False
+        with self.server.store.connect() as db:
+            return db.execute("""
+                SELECT 1 FROM login_sessions WHERE digest = ? AND email = ? AND expires_at > ?
+            """, (token_digest(token), self.server.login_email, int(time.time()))).fetchone() is not None
+
+    def login_digest(self, code):
+        return hmac.new(self.server.alerts.key.encode(),
+                        f"peaknet-login:{self.server.login_email}:{code}".encode(), hashlib.sha256).hexdigest()
+
+    def auth_action(self, path):
+        if not self.server.login_email:
+            self.send_json(403, {"error": "Passwordless login is disabled."})
+            return
+        if path == "/api/auth/logout":
+            token = self.session_token()
+            if token:
+                with self.server.store.connect() as db:
+                    db.execute("DELETE FROM login_sessions WHERE digest = ?", (token_digest(token),))
+            self.send_json(200, {"ok": True}, f"{SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+            return
+        if not self.server.alerts or not valid_email(self.server.login_email):
+            self.send_json(503, {"error": "Sign-in email is unavailable. Check the server configuration."})
+            return
+        now = int(time.time())
+        if path == "/api/auth/request":
+            supplied = self.body().get("email")
+            accepted = False
+            if valid_email(supplied) and supplied.lower() == self.server.login_email.lower():
+                code = f"{secrets.randbelow(100_000_000):08d}"
+                with self.server.store.connect() as db:
+                    accepted = db.execute("""
+                        INSERT INTO login_challenge VALUES (1, ?, ?, ?, 0)
+                        ON CONFLICT(id) DO UPDATE SET digest = excluded.digest, expires_at = excluded.expires_at,
+                            requested_at = excluded.requested_at, attempts = 0
+                        WHERE login_challenge.requested_at <= ?
+                    """, (self.login_digest(code), now + 600, now, now - 60)).rowcount > 0
+                if accepted and not self.server.alerts.send(
+                    "Your PeakNet sign-in code",
+                    f"Your PeakNet sign-in code is {code}. It expires in 10 minutes.",
+                    self.server.login_email,
+                ):
+                    print("SMTP2GO could not send a PeakNet sign-in code.", flush=True)
+            self.send_json(200, {"ok": True})
+            return
+        code = self.body().get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{8}", code):
+            raise ValueError("Enter the eight-digit code.")
+        token = None
+        with self.server.store.connect() as db:
+            challenge = db.execute("""
+                UPDATE login_challenge SET attempts = attempts + 1 WHERE id = 1 AND expires_at > ? AND attempts < 5
+                RETURNING digest
+            """, (now,)).fetchone()
+            if challenge and hmac.compare_digest(challenge["digest"], self.login_digest(code)):
+                token = secrets.token_urlsafe(32)
+                db.execute("DELETE FROM login_challenge")
+                db.execute("DELETE FROM login_sessions WHERE expires_at <= ?", (now,))
+                db.execute("INSERT INTO login_sessions VALUES (?, ?, ?)",
+                           (token_digest(token), self.server.login_email, now + SESSION_AGE))
+        if token is None:
+            self.send_json(401, {"error": "Invalid or expired code. Request a new code if needed."})
+        else:
+            self.send_json(200, {"ok": True}, f"{SESSION_COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={SESSION_AGE}")
 
     def do_GET(self):
         if not self.host_allowed():
             return
         path = urlsplit(self.path).path
+        if path == "/healthz":
+            self.send_json(200, {"ok": True})
+            return
+        if path == "/api/auth":
+            self.send_json(200, {"required": bool(self.server.login_email), "signed_in": self.signed_in()})
+            return
+        if path.startswith("/api/") and self.server.login_email and not self.signed_in():
+            self.send_json(401, {"error": "Sign in to PeakNet first."})
+            return
+        if path == "/api/settings/email":
+            if not self.signed_in():
+                self.send_json(403, {"error": "Enable passwordless login to edit email settings."})
+                return
+            with self.server.store.connect() as db:
+                default = self.server.alerts.recipient if self.server.alerts else ""
+                self.send_json(200, {"recipient": alert_recipient(db, default), "configured": self.server.alerts is not None})
+            return
         monitor_match = re.fullmatch(r"/api/monitors/(\d{1,18})/details", path)
         if path == "/api/dashboard":
             try:
-                self.send_json(200, self.server.store.dashboard())
+                dashboard = self.server.store.dashboard()
+                dashboard["signed_in"] = bool(self.server.login_email)
+                self.send_json(200, dashboard)
             except sqlite3.Error:
                 self.send_json(503, {"error": "Monitoring storage is unavailable."})
         elif monitor_match:
@@ -546,12 +675,36 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(415, {"error": "Send a JSON request."})
             return
         path = urlsplit(self.path).path
+        if self.command == "POST" and path in ("/api/auth/request", "/api/auth/verify", "/api/auth/logout"):
+            try:
+                self.auth_action(path)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except sqlite3.Error:
+                self.send_json(503, {"error": "Sign-in storage is unavailable."})
+            return
+        authenticated = self.signed_in() if self.server.login_email else False
+        if self.server.login_email and not authenticated:
+            self.send_json(401, {"error": "Sign in to PeakNet first."})
+            return
         match = re.fullmatch(r"/api/monitors/(\d{1,18})(/check)?", path)
         now = int(time.time())
         try:
             with self.server.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if self.command == "POST" and path == "/api/monitors":
+                if self.command == "POST" and path == "/api/settings/email":
+                    if not authenticated:
+                        self.send_json(403, {"error": "Enable passwordless login to edit email settings."})
+                        return
+                    recipient = self.body().get("recipient")
+                    if recipient != "" and not valid_email(recipient):
+                        raise ValueError("Enter one valid recipient email address.")
+                    db.execute("""
+                        INSERT INTO app_settings VALUES ('alert_email', ?)
+                        ON CONFLICT(name) DO UPDATE SET value = excluded.value
+                    """, (recipient,))
+                    outcome = 200, {"ok": True}
+                elif self.command == "POST" and path == "/api/monitors":
                     values = validate_monitor(self.body())
                     if db.execute("SELECT COUNT(*) FROM monitors").fetchone()[0] >= 250:
                         raise ValueError("This instance supports up to 250 monitors.")
@@ -638,7 +791,9 @@ def main():
     alerts = EmailAlerts.from_environment()
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.allowed_hosts = {"localhost", "127.0.0.1", *map(str.lower, args.allowed_host)}
-        server.store = MonitorStore(args.database, email_enabled=alerts is not None)
+        server.login_email = os.environ.get("PEAKNET_LOGIN_EMAIL", "").strip()
+        server.alerts = alerts
+        server.store = MonitorStore(args.database, alerts=alerts)
         scheduler = Scheduler(server.store)
         scheduler.thread.start()
         delivery = None
